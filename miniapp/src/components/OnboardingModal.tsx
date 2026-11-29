@@ -81,7 +81,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
       id: 'concise',
       title: t('personas.conciseTitle'),
       desc: t('personas.conciseDesc'),
-      icon: <Brain size={18} color="var(--accent-color)" />,
+      icon: <Brain size={18} color="var(--accent-color)" aria-hidden="true" />,
     },
   ];
 
@@ -179,6 +179,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
         alignItems: 'center',
         justifyContent: 'center',
         padding: '16px 12px',
+        paddingBottom: 'max(16px, env(safe-area-inset-bottom, 0px), var(--tg-safe-area-inset-bottom, 0px))',
         animation: 'fadeIn 0.2s ease',
       }}
     >
@@ -187,10 +188,11 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
           width: '100%',
           maxWidth: 540,
           maxHeight: '90vh',
-          background: 'var(--bg-surface, #14161b)',
+          background: 'var(--bg-surface)',
           border: '1px solid rgba(255, 255, 255, 0.12)',
           borderRadius: 'var(--radius-lg, 16px)',
-          boxShadow: '0 20px 40px rgba(0, 0, 0, 0.65)',
+          boxShadow: 'var(--surface-specular), 0 20px 40px rgba(0, 0, 0, 0.65)',
+          overscrollBehavior: 'contain',
           display: 'flex',
           flexDirection: 'column',
           overflow: 'hidden',
@@ -218,10 +220,10 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                 color: 'var(--accent-color, #f59e0b)',
               }}
             >
-              <Sparkles size={18} />
+              <Sparkles size={18} aria-hidden="true" />
             </div>
             <div>
-              <div style={{ fontSize: 17, fontWeight: 700, color: 'var(--text-primary, #f4f4f6)' }}>
+              <div style={{ fontSize: 17, fontWeight: 700, color: 'var(--text-primary, #f4f4f6)', textWrap: 'balance' }}>
                 {t('onboarding.welcomeTitle', { name: assistantName })}
               </div>
               <div style={{ fontSize: 12.5, color: 'var(--text-secondary, #a1a1aa)' }}>
@@ -257,7 +259,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                 gap: 8,
               }}
             >
-              <AlertCircle size={16} style={{ flexShrink: 0 }} />
+              <AlertCircle size={16} style={{ flexShrink: 0 }} aria-hidden="true" />
               <span>{errorMsg}</span>
             </div>
           )}
@@ -277,7 +279,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
               lineHeight: 1.4,
             }}
           >
-            <Sparkles size={15} color="var(--accent-color)" style={{ flexShrink: 0, marginTop: 1 }} />
+            <Sparkles size={15} color="var(--accent-color)" style={{ flexShrink: 0, marginTop: 1 }} aria-hidden="true" />
             <span>{t('onboarding.howToHint')}</span>
           </div>
 
@@ -294,7 +296,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                 color: 'var(--text-primary)',
               }}
             >
-              <User size={15} color="var(--accent-color)" />
+              <User size={15} color="var(--accent-color)" aria-hidden="true" />
               <span>{t('onboarding.nameLabel')}</span>
             </label>
             <input
@@ -433,7 +435,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                 color: 'var(--text-primary)',
               }}
             >
-              <Sparkles size={15} color="var(--accent-color)" />
+              <Sparkles size={15} color="var(--accent-color)" aria-hidden="true" />
               <span>{t('onboarding.personaLabel')}</span>
             </label>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
@@ -493,7 +495,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                           height: 18,
                           borderRadius: '50%',
                           background: 'var(--accent-color)',
-                          color: 'var(--accent-text, #0c0d10)',
+                          color: 'var(--accent-text, #0a0b0e)',
                           display: 'inline-flex',
                           alignItems: 'center',
                           justifyContent: 'center',
@@ -501,7 +503,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                           marginTop: 2,
                         }}
                       >
-                        <Check size={12} strokeWidth={3} />
+                        <Check size={12} strokeWidth={3} aria-hidden="true" />
                       </span>
                     )}
                   </button>
@@ -522,7 +524,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                 color: 'var(--text-primary)',
               }}
             >
-              <Wallet size={15} color="var(--accent-color)" />
+              <Wallet size={15} color="var(--accent-color)" aria-hidden="true" />
               <span>{t('onboarding.starterAccountsLabel')}</span>
             </label>
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -581,11 +583,11 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'center',
-                        color: 'var(--accent-text, #0c0d10)',
+                        color: 'var(--accent-text, #0a0b0e)',
                         flexShrink: 0,
                       }}
                     >
-                      {isChecked && <Check size={12} strokeWidth={3} />}
+                      {isChecked && <Check size={12} strokeWidth={3} aria-hidden="true" />}
                     </div>
                   </button>
                 );
@@ -615,7 +617,7 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
               ) : (
                 <>
                   <span>{t('onboarding.submitBtn')}</span>
-                  <ArrowRight size={16} />
+                  <ArrowRight size={16} aria-hidden="true" />
                 </>
               )}
             </button>

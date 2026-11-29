@@ -225,6 +225,40 @@ describe('каталог инструментов', () => {
     expect(line).toContain('…');
     expect(line.length).toBeLessThan(720);
   });
+
+  it('compactToolCatalog: true опускает JSON-схемы, сокращает промпт и сохраняет префикс кэша', () => {
+    const toolsList: ToolSummary[] = [
+      {
+        name: 'add_task',
+        description: 'Добавить задачу в список.',
+        schema: {
+          type: 'object',
+          properties: {
+            title: { type: 'string', description: 'Название задачи' },
+            due_at: { type: 'string', description: 'Дата выполнения' },
+          },
+          required: ['title'],
+        },
+      },
+    ];
+    const full = buildSystemPrompt({ now: NOW, tools: toolsList });
+    const compact = buildSystemPrompt({ now: NOW, tools: toolsList, compactToolCatalog: true });
+
+    expect(compact).toContain('- add_task: Добавить задачу в список.');
+    expect(compact).not.toContain('Аргументы:');
+    expect(compact.length).toBeLessThan(full.length);
+
+    const later = buildSystemPrompt({
+      now: new Date('2026-11-06T12:45:00Z'),
+      tools: toolsList,
+      compactToolCatalog: true,
+    });
+    const marker = 'ТЕКУЩЕЕ ВРЕМЯ И КАЛЕНДАРЬ:';
+    const idxA = compact.indexOf(marker);
+    const idxB = later.indexOf(marker);
+    expect(idxA).toBeGreaterThan(0);
+    expect(compact.slice(0, idxA)).toBe(later.slice(0, idxB));
+  });
 });
 
 describe('ADR-002: системный промпт нейтрален без персонального оверлея', () => {

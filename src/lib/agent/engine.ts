@@ -70,6 +70,7 @@ import {
   type AgentProfile,
 } from './prompts.js';
 import {
+  isToolCallReadOnly,
   listTools,
   normalizeToolName,
   requiresConfirmation,
@@ -327,13 +328,12 @@ export const TURN_BUDGET_MS = 26_000;
 export const REPLY_RESERVE_MS = 4_000;
 
 /**
- * Пессимистичная длительность следующего вызова модели. Движок не может
- * прервать вызов (в изоляте нет ни `setTimeout`, ни `AbortController`), поэтому
- * единственный рычаг — не начинать вызов, который с реалистичной задержкой не
- * оставит времени на ответ. Наблюдаемый «самый долгий вызов» для этого не
- * годится: он растёт только после того, как медленный вызов уже случился.
+ * Нижняя оценка длительности следующего вызова модели (5 с). При `TURN_BUDGET_MS = 26_000`
+ * и `REPLY_RESERVE_MS = 4_000` это даёт быстрым 3–4 с вызовам ~17 с на несколько шагов,
+ * а при реально долгом вызове (12–17 с) `Math.max(slowestModelCallMs, MODEL_CALL_FLOOR_MS)`
+ * всё равно сразу останавливает цикл до выхода за окно изолята.
  */
-export const MODEL_CALL_FLOOR_MS = 12_000;
+export const MODEL_CALL_FLOOR_MS = 5_000;
 
 /**
  * Порог медленного хода для живой строки «⏳ …»: индикатор
@@ -754,11 +754,11 @@ function deadlineReply(
   const base = t(locale, 'agent.deadline_base');
   const tail = t(locale, 'agent.deadline_tail');
 
-  const effectsByName = new Map(tools.map((tool) => [tool.name, tool.effect]));
+  const toolsByName = new Map(tools.map((tool) => [tool.name, tool]));
   const executed = steps.filter((step) => step.action !== null && step.ok === true);
   const writes = executed.filter((step) => {
-    const effect = step.action ? effectsByName.get(step.action.name) : undefined;
-    return effect !== undefined && effect.kind !== 'read';
+    const tool = step.action ? toolsByName.get(step.action.name) : undefined;
+    return tool !== undefined && !isToolCallReadOnly(tool, step.action?.args ?? {});
   });
 
   const parts: string[] = [base];
@@ -773,7 +773,7 @@ function deadlineReply(
     }
 
     const effects = writes
-      .map((step) => (step.action ? effectsByName.get(step.action.name) : undefined))
+      .map((step) => (step.action ? toolsByName.get(step.action.name)?.effect : undefined))
       .filter((effect): effect is NonNullable<typeof effect> => effect !== undefined);
     if (effects.some((effect) => effect.kind === 'destroy' && effect.recovery === 'trash')) {
       parts.push(t(locale, 'agent.deadline_trash_hint'));
@@ -947,10 +947,10 @@ function answeredModel(raw: AgentChatResult): string | null {
 
 function isParallelSafeReadCall(call: ThreadToolCall, tools: readonly Tool[]): boolean {
   const validName = normalizeToolName(call.name);
-  if (!validName || !READ_ONLY_TOOL_NAMES.has(validName)) return false;
+  if (!validName) return false;
   const target = tools.find((t) => t.name === validName) ?? null;
   if (!target || needsConfirmation(target, call.args ?? {})) return false;
-  return true;
+  return READ_ONLY_TOOL_NAMES.has(validName) || isToolCallReadOnly(target, call.args ?? {});
 }
 
 const BACKGROUND_FORBIDDEN_TOOLS: ReadonlySet<string> = new Set([
@@ -1362,6 +1362,7 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
         mode: resolvedMode,
         focus: null,
         tools: toolSummaries(tools),
+        compactToolCatalog: toolSpecs.length > 0,
         maxSteps,
         now,
         executiveOverload,
@@ -1775,6 +1776,7 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
           mode: resolvedMode,
           focus: null,
           tools: toolSummaries(tools),
+          compactToolCatalog: toolSpecs.length > 0,
           maxSteps,
           now,
           executiveOverload,

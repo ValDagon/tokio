@@ -222,7 +222,7 @@ body.tg-fullscreen .app-container {
 
 .category-chip.active {
   background: var(--text-primary);
-  color: #0b0d14;
+  color: var(--accent-text);
   border-color: transparent;
   font-weight: 600;
 }
@@ -259,12 +259,12 @@ body.tg-fullscreen .app-container {
 }
 
 .select-field {
-  background: rgba(255, 255, 255, 0.04);
+  background-color: var(--bg-surface);
   border: 1px solid var(--card-border);
   border-radius: var(--radius-sm);
   padding: 6px 10px;
-  font-size: 12px;
-  color: var(--text-secondary);
+  font-size: 12.5px;
+  color: var(--text-primary);
   cursor: pointer;
 }
 
@@ -274,7 +274,7 @@ body.tg-fullscreen .app-container {
 
 .btn-primary {
   background: var(--text-primary);
-  color: #0b0d14;
+  color: var(--accent-text);
   padding: 8px 16px;
   border-radius: var(--radius-sm);
   font-weight: 600;
@@ -404,7 +404,7 @@ body.tg-fullscreen .app-container {
 
 .btn-create-task:not(:disabled):hover {
   background: var(--text-primary);
-  color: #0b0d14;
+  color: var(--accent-text);
 }
 
 .task-form-controls {
@@ -727,16 +727,25 @@ body.low-stimulation .tasks-day-add-circle.active {
 .task-card {
   background: var(--card-bg);
   border: 1px solid var(--card-border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--surface-specular);
   padding: 12px 12px;
   display: flex;
   flex-direction: column;
   gap: 6px;
-  transition: border-color var(--transition-speed);
+  transition:
+    background-color var(--transition-speed),
+    border-color var(--transition-speed),
+    box-shadow var(--transition-speed),
+    transform var(--transition-speed);
 }
 
 .task-card:hover {
-  border-color: rgba(255, 255, 255, 0.14);
+  border-color: var(--card-border-hover);
+}
+
+.task-card:active {
+  transform: scale(0.995);
 }
 
 .task-card.is-overdue {
@@ -792,7 +801,7 @@ body.low-stimulation .task-card.is-overdue {
 .checkbox-btn.checked {
   background: var(--text-primary);
   border-color: var(--text-primary);
-  color: #0b0d14;
+  color: var(--accent-text);
 }
 
 .task-info {
@@ -834,7 +843,7 @@ body.low-stimulation .task-card.is-overdue {
   font-weight: 500;
 }
 
-.task-type-chip {
+.task-item-type-chip {
   display: inline-flex;
   align-items: center;
   gap: 3px;
@@ -851,16 +860,82 @@ body.low-stimulation .task-card.is-overdue {
     color var(--transition-speed);
 }
 
-.task-type-chip.is-task {
+.task-item-type-chip.is-task {
   border: 1px solid var(--border-hairline);
   background: var(--bg-surface-elevated);
   color: var(--text-muted);
 }
 
-.task-type-chip.is-event {
+.task-item-type-chip.is-event {
   border: 1px solid var(--accent-sky-border);
   background: var(--accent-sky-subtle);
   color: var(--accent-sky);
+}
+
+.task-create-type-switch {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--bg-surface-elevated);
+  border: 1px solid var(--border-hairline);
+  flex-shrink: 0;
+}
+
+.task-create-type-btn {
+  padding: 3px 8px;
+  font-size: 12.5px;
+  line-height: 1.2;
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+  background: transparent;
+  color: var(--text-muted);
+  font-weight: 400;
+  transition:
+    background-color var(--transition-speed),
+    color var(--transition-speed);
+}
+
+.task-create-type-btn.is-active {
+  background: var(--accent-color);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.task-create-type-btn.is-event.is-active {
+  background: var(--accent-sky);
+}
+
+.events-dedicated-section {
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius-lg);
+  background: var(--bg-surface);
+  border: 1px solid var(--accent-sky-border);
+  box-shadow: var(--surface-specular);
+}
+
+.events-dedicated-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.events-dedicated-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--accent-sky);
+}
+
+.events-dedicated-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
 .badge-overdue {
@@ -990,7 +1065,7 @@ body.low-stimulation .task-card.is-overdue {
   display: flex;
   align-items: center;
   justify-content: center;
-  color: #0b0d14;
+  color: var(--accent-text);
 }
 
 .step-checkbox.checked {
@@ -1105,16 +1180,20 @@ body.low-stimulation .task-card.is-overdue {
 .account-card {
   background: var(--card-bg);
   border: 1px solid var(--card-border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--surface-specular);
   padding: 12px 14px;
   display: flex;
   flex-direction: column;
   gap: 6px;
-  transition: border-color var(--transition-speed);
+  transition:
+    background-color var(--transition-speed),
+    border-color var(--transition-speed),
+    box-shadow var(--transition-speed);
 }
 
 .account-card:hover {
-  border-color: rgba(255, 255, 255, 0.16);
+  border-color: var(--card-border-hover);
 }
 
 /* --- Refined Matte Account Themes (Keeps Identity, Removes Neon & Noise) --- */
@@ -1542,13 +1621,17 @@ body.low-stimulation .task-card.is-overdue {
 .liability-card {
   background: var(--card-bg);
   border: 1px solid var(--card-border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--surface-specular);
   padding: 10px 12px;
-  transition: border-color 0.15s ease;
+  transition:
+    background-color 0.15s ease,
+    border-color 0.15s ease,
+    box-shadow 0.15s ease;
 }
 
 .liability-card:hover {
-  border-color: rgba(255, 255, 255, 0.14);
+  border-color: var(--card-border-hover);
 }
 
 /* --- Budgets --- */
@@ -1712,7 +1795,7 @@ body.low-stimulation .task-card.is-overdue {
 
 .btn-create-note:not(:disabled):hover {
   background: var(--text-primary);
-  color: #0b0d14;
+  color: var(--accent-text);
 }
 
 .note-search-wrapper {
@@ -1752,17 +1835,21 @@ body.low-stimulation .task-card.is-overdue {
 .note-card {
   background: var(--card-bg);
   border: 1px solid var(--card-border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--surface-specular);
   padding: 10px 12px;
   display: flex;
   flex-direction: column;
   gap: 6px;
   cursor: pointer;
-  transition: border-color var(--transition-speed), background var(--transition-speed);
+  transition:
+    background-color var(--transition-speed),
+    border-color var(--transition-speed),
+    box-shadow var(--transition-speed);
 }
 
 .note-card:hover {
-  border-color: rgba(255, 255, 255, 0.14);
+  border-color: var(--card-border-hover);
 }
 
 .note-card.expanded {
@@ -2115,7 +2202,7 @@ body.low-stimulation .task-card.is-overdue {
 
 .btn-take {
   background: #34d399;
-  color: #0b0d14;
+  color: var(--accent-text);
   border: none;
   font-size: 13.5px;
   font-weight: 600;
@@ -2244,7 +2331,7 @@ body.low-stimulation .task-card.is-overdue {
   height: 16px;
   border-radius: 50%;
   background: var(--accent-color);
-  color: var(--accent-text, #0c0d10);
+  color: var(--accent-text);
   flex-shrink: 0;
 }
 
@@ -2568,13 +2655,17 @@ body.low-stimulation .task-card.is-overdue {
   width: 100%;
   max-width: 600px;
   max-height: 85vh;
-  background: #111113;
-  border-top: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: 20px 20px 0 0;
+  background: var(--bg-surface-elevated);
+  border-top: 1px solid var(--card-border-hover);
+  border-radius: var(--radius-xl) var(--radius-xl) 0 0;
   display: flex;
   flex-direction: column;
-  box-shadow: 0 -10px 40px rgba(0, 0, 0, 0.6);
+  box-shadow: var(--surface-specular), 0 -10px 40px rgba(0, 0, 0, 0.6);
+  overscroll-behavior: contain;
   padding: 16px;
+  padding-bottom: calc(
+    16px + max(env(safe-area-inset-bottom, 0px), var(--tg-safe-area-inset-bottom, 0px))
+  );
   gap: 12px;
   animation: slideUp 0.2s cubic-bezier(0.16, 1, 0.3, 1);
 }
@@ -3548,14 +3639,16 @@ body.low-stimulation .today-capture-submit {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  box-shadow: var(--surface-specular), 0 12px 32px rgba(0, 0, 0, 0.55);
+  overscroll-behavior: contain;
 }
 
 /* --- Calm "Needs Attention" (Former Overdue) Block --- */
 .attention-accordion {
   background: var(--card-bg);
   border: 1px solid rgba(217, 119, 6, 0.28);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--surface-specular);
   overflow: hidden;
 }
 
@@ -3783,8 +3876,13 @@ body.low-stimulation .distant-horizon-header {
   max-width: 600px;
   background: var(--bg-surface-elevated);
   border-top: 1px solid var(--card-border-hover);
-  border-radius: 18px 18px 0 0;
+  border-radius: var(--radius-xl) var(--radius-xl) 0 0;
+  box-shadow: var(--surface-specular);
+  overscroll-behavior: contain;
   padding: 16px;
+  padding-bottom: calc(
+    16px + max(env(safe-area-inset-bottom, 0px), var(--tg-safe-area-inset-bottom, 0px))
+  );
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -3859,7 +3957,8 @@ body.low-stimulation .distant-horizon-header {
 .system-accordion-card {
   background: var(--card-bg);
   border: 1px solid var(--card-border);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--surface-specular);
   overflow: hidden;
 }
 
@@ -3993,7 +4092,7 @@ body.low-stimulation .distant-horizon-header {
   position: fixed;
   inset: 0;
   z-index: 1100;
-  background: var(--bg-canvas, #0c0d10);
+  background: var(--bg-canvas);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -4003,9 +4102,9 @@ body.low-stimulation .distant-horizon-header {
 
 .reader-sheet-header {
   flex-shrink: 0;
-  background: rgba(12, 13, 16, 0.94);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  background: rgba(10, 11, 14, 0.88);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
   border-bottom: 1px solid var(--card-border);
   padding-top: max(
     var(--tg-content-safe-area-inset-top, 0px),
@@ -5072,7 +5171,7 @@ body.low-stimulation .reader-sheet-footer {
 
 .prefs-switch-input:not([switch]):checked::after {
   transform: translateX(18px);
-  background: var(--accent-text, #0c0d10);
+  background: var(--accent-text);
 }
 
 .prefs-switch-input:focus-visible {

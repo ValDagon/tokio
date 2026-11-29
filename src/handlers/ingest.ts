@@ -7,7 +7,7 @@
 
 import { api } from 'sdk';
 import { CUSTOM_INSTRUCTIONS_SLUG, formatAgentQueryWithReply } from '../lib/agent/constants.js';
-import { LLM_ERROR_TEXT, runAgent, type AgentRunResult } from '../lib/agent/engine.js';
+import { LLM_ERROR_TEXT, TURN_BUDGET_MS, runAgent, type AgentRunResult } from '../lib/agent/engine.js';
 // [public-only] Лимит $2: гейты перед LLM-вызовами есть только в публичной редакции (4 места ниже).
 import { checkSpendLimit, spendLimitExceededMessage } from '../lib/billing.js';
 import { normalizeInboxMessage } from '../lib/classifier.js';
@@ -329,6 +329,7 @@ async function tryAgentAutonomousStep(
   prefixQuote?: string,
   replyContext?: string,
   talkMode = false,
+  startedAtMs?: number,
 ): Promise<boolean> {
   const spend = await checkSpendLimit(userId);
   if (!spend.allowed) {
@@ -361,6 +362,15 @@ async function tryAgentAutonomousStep(
   const progress = startTurnProgress({ chatId, userId });
   await progress.begin();
 
+  const preElapsedMs =
+    typeof startedAtMs === 'number' && Number.isFinite(startedAtMs)
+      ? Math.max(0, Date.now() - startedAtMs)
+      : 0;
+  const turnBudgetOption =
+    typeof startedAtMs === 'number' && Number.isFinite(startedAtMs)
+      ? { turnBudgetMs: Math.max(14_000, TURN_BUDGET_MS - preElapsedMs) }
+      : {};
+
   let agentRes: AgentRunResult;
   try {
     agentRes = await runAgent(
@@ -372,8 +382,9 @@ async function tryAgentAutonomousStep(
             toolAccess,
             mode: 'thought_partner',
             talkMode: true,
+            ...turnBudgetOption,
           }
-        : { userId, text: fullQuery, onProgress: progress.onProgress, toolAccess },
+        : { userId, text: fullQuery, onProgress: progress.onProgress, toolAccess, ...turnBudgetOption },
     );
   } catch (error) {
     // Ход упал, но сообщение ещё не потеряно: smartIngest после броска идёт в
@@ -580,7 +591,7 @@ async function handleDiaryPrefixMessage(
 }
 
 export async function smartIngest(ctx: IngestContext): Promise<void> {
-  const { userId, chatId, text, forwarded, prefixQuote, replyContext } = ctx;
+  const { userId, chatId, text, forwarded, prefixQuote, replyContext, startedAtMs } = ctx;
   const userText = text.trim();
   if (!userText) return;
 
@@ -635,6 +646,7 @@ export async function smartIngest(ctx: IngestContext): Promise<void> {
         prefixQuote,
         replyContext,
         talkActive,
+        startedAtMs,
       );
       if (handled) return;
     } catch (err) {
@@ -1124,6 +1136,7 @@ interface VoicePipelineParams {
  * это следующее касание (кнопка).
  */
 async function runVoicePipeline(params: VoicePipelineParams): Promise<void> {
+  const pipelineStartedAt = Date.now();
   const { userId, chatId, fileId, durationSec, messageId, replyContext, recoveryNote } = params;
 
   const fail = async (
@@ -1213,6 +1226,7 @@ async function runVoicePipeline(params: VoicePipelineParams): Promise<void> {
     prefixQuote,
     ...(replyContext ? { replyContext } : {}),
     source: 'voice',
+    startedAtMs: pipelineStartedAt,
   });
 
   // Результат уже сохранён: только теперь аварийная заглушка уходит в корзину.

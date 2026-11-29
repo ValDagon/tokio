@@ -17,8 +17,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { runAgentMock } = vi.hoisted(() => ({ runAgentMock: vi.fn() }));
 
-vi.mock('../../src/lib/agent/engine.js', () => ({ runAgent: runAgentMock }));
-vi.mock('../../src/lib/agent/engine', () => ({ runAgent: runAgentMock }));
+vi.mock('../../src/lib/agent/engine.js', async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  return { ...actual, runAgent: runAgentMock };
+});
+vi.mock('../../src/lib/agent/engine', async (importOriginal) => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  return { ...actual, runAgent: runAgentMock };
+});
 
 import { api, resetApi, resetDb, sqliteDDL } from '../mocks/sdk';
 
