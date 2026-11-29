@@ -245,8 +245,23 @@ describe('buildMorningDigest: телеметрия', () => {
 
     expect(text).toContain('<blockquote expandable>');
     expect(text).toContain('📊 <b>Телеметрия месяца</b>');
-    expect(text).toContain('Вызовов: 1 · токены: 1000 in / 500 out · расход: $0,12');
+    expect(text).toContain('Вызовов: 1 · токены: 1 000 in / 500 out · расход: $0,12');
     expect(text).toContain('</blockquote>');
+  });
+
+  it('группирует разряды 7-значных счётчиков токенов, чтобы Telegram не делал из них телефонные ссылки', async () => {
+    await ensureUser(USER);
+    await recordUsage(USER, {
+      model: 'gemini-4-hydrogen',
+      promptTokens: 2_256_434,
+      completionTokens: 26_124,
+      costMicros: 183_600,
+    });
+
+    const text = await buildMorningDigest(USER, { now: NOW });
+
+    expect(text).toContain('Вызовов: 1 · токены: 2 256 434 in / 26 124 out · расход: $0,18');
+    expect(text).not.toContain('2256434');
   });
 });
 

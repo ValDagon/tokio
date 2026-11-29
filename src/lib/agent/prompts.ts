@@ -106,6 +106,12 @@ export interface SystemPromptOptions {
   focus?: ToolFocus | null;
   /** Каталог тулз: имена и описания подставляет реестр. */
   tools?: readonly ToolSummary[];
+  /**
+   * Компактный каталог без JSON-схем (`Аргументы: ...`): нужен при нативном
+   * tool calling, когда полные схемы уже передаются в `tools` API и дублировать
+   * их в системном промпте не нужно. По умолчанию `false`.
+   */
+  compactToolCatalog?: boolean;
   /** Лимит шагов — модель должна знать, что он конечен. */
   maxSteps?: number;
   /** Момент, для которого считаются дата и время. */
@@ -335,6 +341,8 @@ const PROTOCOL = `ФОРМАТ РАБОТЫ (АВТОНОМНЫЕ ИНСТРУМ
 - не пиши в ответ протокольные метки вида «Thought: / Action: / Action Input: / Final Answer:» — вызывай функции напрямую через API инструментов;
 - если задача многошаговая — выполняй её цепочкой шагов (например, сначала проверь список через get_liabilities / list_tasks / list_transactions / search_notes, затем сразу вызови нужное обновление или удаление);
 - независимые проверки (балансы, обязательства, runway, задачи, заметки) объединяй в одном ходе параллельно — это тратит 1 шаг вместо нескольких и ускоряет ответ;
+- независимые изменения (например, обновление балансов нескольких счетов сразу или создание нескольких задач) тоже группируй в одном ходе, а не растягивай по одному вызову на шаг;
+- на широкие вопросы про общую картину жизни, дел, обязательств и финансов на первом шаге вызывай параллельно synthesize_life_context и get_fin_balances; не перебирай главы документации через manage_docs, если о главах документации прямо не спрашивали;
 - имена и аргументы инструментов бери строго из объявленных схем;
 - если инструмент вернул ошибку или «не найдено» — уточни поиск по списку или честно объясни причину, не выдумывая результат;
 - если подходящего инструмента нет — сразу ответь пользователю по сути, не выдумывая результаты;
@@ -400,12 +408,14 @@ function renderSchema(schema: Record<string, unknown> | null): string {
   return `\n  Аргументы: ${json}`;
 }
 
-export function renderToolCatalog(tools: readonly ToolSummary[]): string {
+export function renderToolCatalog(tools: readonly ToolSummary[], compact = false): string {
   if (tools.length === 0) {
     return 'КАТАЛОГ ИНСТРУМЕНТОВ:\nИнструменты не подключены. Работай только текстом: отвечай Final Answer без вызовов.';
   }
-  const lines = tools.map(
-    (tool) => `- ${tool.name}: ${tool.description}${renderSchema(tool.schema)}`,
+  const lines = tools.map((tool) =>
+    compact
+      ? `- ${tool.name}: ${tool.description}`
+      : `- ${tool.name}: ${tool.description}${renderSchema(tool.schema)}`,
   );
   return `КАТАЛОГ ИНСТРУМЕНТОВ:\n${lines.join('\n')}`;
 }
@@ -560,7 +570,12 @@ export function buildSystemPrompt(options: SystemPromptOptions = {}): string {
   blocks.push(modeBlock);
   blocks.push(principles);
   blocks.push(`${PROTOCOL}\nМаксимум шагов в этом диалоге: ${maxSteps}.`);
-  blocks.push(renderToolCatalog(filterToolsByFocus(options.tools ?? [], options.focus ?? null)));
+  blocks.push(
+    renderToolCatalog(
+      filterToolsByFocus(options.tools ?? [], options.focus ?? null),
+      options.compactToolCatalog === true,
+    ),
+  );
 
   const profile = profileBlock(options);
   if (profile) blocks.push(profile);

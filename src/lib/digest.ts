@@ -370,11 +370,13 @@ export async function buildMorningDigest(userId: number, opts: DigestOptions = {
   // --- телеметрия ----------------------------------------------------------
   if (hasTelemetry && usage.calls > 0) {
     const cost = usage.costMicros / 1_000_000;
+    const formatCount = (n: number): string =>
+      String(Math.max(0, Math.round(n))).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
     lines.push('');
     lines.push('<blockquote expandable>');
     lines.push('📊 <b>Телеметрия месяца</b>');
     lines.push(
-      `Вызовов: ${usage.calls} · токены: ${usage.promptTokens} in / ${usage.completionTokens} out · ` +
+      `Вызовов: ${formatCount(usage.calls)} · токены: ${formatCount(usage.promptTokens)} in / ${formatCount(usage.completionTokens)} out · ` +
         `расход: $${formatCents(toCents(cost))}`,
     );
     lines.push('</blockquote>');

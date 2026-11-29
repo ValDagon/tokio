@@ -89,6 +89,13 @@ export interface Tool {
   effect: ToolEffect;
   /** Опциональный условный предикат подтверждения по аргументам (для двухуровневых тулз). */
   confirmWhen?: (args: ToolArgs) => boolean;
+  /**
+   * Опциональный предикат «вызов только читает» для многофункциональных тулз
+   * (`effect.kind !== 'read'`, но конкретное действие — `list`/`read`/`preview`/`status`).
+   * Используется в `deadlineReply` и параллельном батчинге чтения; не ослабляет
+   * входной `toolAccess: 'read-only'` (там такие тулзы по-прежнему не доступны).
+   */
+  isReadOnlyCall?: (args: ToolArgs) => boolean;
   run(args: ToolArgs, ctx: ToolContext): Promise<ToolOutcome | string> | ToolOutcome | string;
 }
 
@@ -120,6 +127,17 @@ const registry = new Map<string, Tool>();
 export function requiresConfirmation(effect: ToolEffect): boolean {
   if (effect.kind === 'destroy') return effect.bulk === true || effect.recovery === undefined;
   return false; // read / create / mutate — никогда, включая bulk create (add_tasks_batch)
+}
+
+/**
+ * Является ли конкретный вызов инструмента исключительно чтением (без побочных эффектов).
+ * Учитывает как базовый `effect.kind === 'read'`, так и условный предикат `isReadOnlyCall`
+ * для многофункциональных тулз (например `manage_docs(action="list")`).
+ */
+export function isToolCallReadOnly(tool: Tool | null | undefined, args: ToolArgs = {}): boolean {
+  if (!tool) return false;
+  if (tool.effect.kind === 'read') return true;
+  return typeof tool.isReadOnlyCall === 'function' && tool.isReadOnlyCall(args);
 }
 
 const TOOL_EFFECT_KINDS: ReadonlySet<string> = new Set<string>([
@@ -193,6 +211,7 @@ export function defineTool(tool: Tool): Tool {
     // все гейты движка оказывались мёртвым кодом в проде.
     effect: normalizeEffect(name, tool.effect),
     ...(typeof tool.confirmWhen === 'function' ? { confirmWhen: tool.confirmWhen } : {}),
+    ...(typeof tool.isReadOnlyCall === 'function' ? { isReadOnlyCall: tool.isReadOnlyCall } : {}),
     run: tool.run,
   };
 }

@@ -3077,6 +3077,8 @@ export const configTools: Tool[] = [
   {
     name: 'manage_routines',
     effect: { kind: 'mutate' },
+    isReadOnlyCall: (args) =>
+      ['list', 'preview'].includes(String(args.action ?? '').trim().toLowerCase()),
     confirmWhen: (args) => {
       const act = String(args.action ?? '').trim().toLowerCase();
       if (act === 'delete') return true;
@@ -3113,6 +3115,7 @@ export const configTools: Tool[] = [
   {
     name: 'manage_presets',
     effect: { kind: 'mutate' },
+    isReadOnlyCall: (args) => String(args.action ?? '').trim().toLowerCase() === 'list',
     confirmWhen: (args) => String(args.action ?? '').trim().toLowerCase() === 'delete',
     description:
       'Управляет именованными пресетами режимов (например «Отпуск», «Фокус-спринт»): list, save (сохранить текущие настройки как пресет), apply (применить пресет), delete (удалить, с подтверждением).',
@@ -3131,6 +3134,7 @@ export const configTools: Tool[] = [
   {
     name: 'manage_rules',
     effect: { kind: 'mutate' },
+    isReadOnlyCall: (args) => String(args.action ?? '').trim().toLowerCase() === 'list',
     description:
       'Точечное управление постоянными правилами поведения (/learn): list (список с номерами), add (добавить), edit (изменить одно правило по номеру index или подстроке match), remove (удалить одно правило).',
     schema: {
@@ -3149,6 +3153,7 @@ export const configTools: Tool[] = [
   {
     name: 'manage_personas',
     effect: { kind: 'mutate' },
+    isReadOnlyCall: (args) => String(args.action ?? '').trim().toLowerCase() === 'list',
     confirmWhen: (args) => String(args.action ?? '').trim().toLowerCase() === 'delete',
     description:
       'Управление стилями и кастомными персонами общения: list (встроенные 4 + кастомные), switch (переключить), upsert (создать или обновить свою персону), delete (удалить кастомную, с подтверждением).',
@@ -3197,6 +3202,7 @@ export const configTools: Tool[] = [
   {
     name: 'manage_categories',
     effect: { kind: 'mutate' },
+    isReadOnlyCall: (args) => String(args.action ?? '').trim().toLowerCase() === 'list',
     confirmWhen: (args) => String(args.action ?? '').trim().toLowerCase() === 'delete',
     description:
       'Управление категориями и подкатегориями задач и финансовыми категориями: list, create, rename, delete (с подтверждением и безопасной отвязкой задач/операций без удаления данных).',
@@ -3222,6 +3228,8 @@ export const configTools: Tool[] = [
   {
     name: 'manage_docs',
     effect: { kind: 'mutate' },
+    isReadOnlyCall: (args) =>
+      ['list', 'read'].includes(String(args.action ?? '').trim().toLowerCase()),
     confirmWhen: (args) =>
       ['update', 'delete'].includes(String(args.action ?? '').trim().toLowerCase()),
     description:
@@ -3241,6 +3249,7 @@ export const configTools: Tool[] = [
   {
     name: 'manage_backlog',
     effect: { kind: 'mutate' },
+    isReadOnlyCall: (args) => String(args.action ?? '').trim().toLowerCase() === 'list',
     confirmWhen: (args) => String(args.action ?? '').trim().toLowerCase() === 'delete',
     description:
       'Управление бэклогом эволюции системы (идеи, баги, улучшения): list, add, resolve (pending/in_progress/shipped/rejected), delete (с подтверждением).',
@@ -3262,6 +3271,7 @@ export const configTools: Tool[] = [
   {
     name: 'manage_session',
     effect: { kind: 'mutate' },
+    isReadOnlyCall: (args) => String(args.action ?? '').trim().toLowerCase() === 'status',
     description:
       'Управление текущей сессией и режимом разговора (/talk): status, talk_on (опционально ttl_minutes 5..240), talk_off, reset_thread (сбросить контекст диалога, сохранив все данные в базе).',
     schema: {

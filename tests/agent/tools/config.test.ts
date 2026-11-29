@@ -15,6 +15,7 @@ import { CUSTOM_INSTRUCTIONS_SLUG } from '../../../src/lib/agent/constants';
 import { runAgent, type AgentChatFn, type AgentChatRequest, type AgentThreadStore } from '../../../src/lib/agent/engine';
 import { buildSystemPrompt } from '../../../src/lib/agent/prompts';
 import type { Tool, ToolContext, ToolOutcome } from '../../../src/lib/agent/registry';
+import { isToolCallReadOnly } from '../../../src/lib/agent/registry';
 import { configTools } from '../../../src/lib/agent/tools/config';
 import { financeTools } from '../../../src/lib/agent/tools/finances';
 import { medicationTools } from '../../../src/lib/agent/tools/medications';
@@ -1164,5 +1165,33 @@ describe('Волна 2: конфиг поведения, финансов, дн�
     const snapAfter = await captureSettingsState(USER);
     const diffText = formatSettingsDiff(snap, snapAfter);
     expect(diffText).toContain('Вкладки Mini App');
+  });
+
+  it('isToolCallReadOnly различает read- и write-действия во всех 8 manage_* тулзах', () => {
+    const byName = new Map(configTools.map((tool) => [tool.name, tool]));
+
+    const cases: Array<{ name: string; reads: string[]; writes: string[] }> = [
+      { name: 'manage_routines', reads: ['list', 'preview', ' LIST '], writes: ['upsert', 'pause', 'resume', 'delete'] },
+      { name: 'manage_presets', reads: ['list'], writes: ['save', 'apply', 'delete'] },
+      { name: 'manage_rules', reads: ['list'], writes: ['add', 'edit', 'remove'] },
+      { name: 'manage_personas', reads: ['list'], writes: ['switch', 'upsert', 'delete'] },
+      { name: 'manage_categories', reads: ['list'], writes: ['create', 'rename', 'delete'] },
+      { name: 'manage_docs', reads: ['list', 'read'], writes: ['update', 'delete'] },
+      { name: 'manage_backlog', reads: ['list'], writes: ['add', 'resolve', 'delete'] },
+      { name: 'manage_session', reads: ['status'], writes: ['talk_on', 'talk_off', 'reset_thread'] },
+    ];
+
+    for (const c of cases) {
+      const tool = byName.get(c.name);
+      expect(tool).toBeDefined();
+      expect(tool?.effect.kind).toBe('mutate');
+      for (const action of c.reads) {
+        expect(isToolCallReadOnly(tool, { action })).toBe(true);
+      }
+      for (const action of c.writes) {
+        expect(isToolCallReadOnly(tool, { action })).toBe(false);
+      }
+      expect(isToolCallReadOnly(tool, {})).toBe(false);
+    }
   });
 });

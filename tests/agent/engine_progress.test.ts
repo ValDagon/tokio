@@ -657,4 +657,137 @@ describe('runAgent: дедлайн и выполненные изменения'
     expect(result.reply).toContain('Done before stopping');
     expect(result.reply).not.toContain('Не успел');
   });
+
+  it('не рвёт 3-шаговый прогон по 3,4 с (10,2 с) из-за завышенного пола модели', async () => {
+    let clock = 0;
+    let calls = 0;
+    const chat: AgentChatFn = async () => {
+      calls += 1;
+      clock += 3_400;
+      if (calls <= 3) {
+        return {
+          content: '',
+          toolCalls: [{ id: `c${calls}`, name: 'echo', args: { text: String(calls) } }],
+        };
+      }
+      return { content: 'Готово за 4 вызова.', toolCalls: [] };
+    };
+    const order: string[] = [];
+
+    const result = await runAgent({
+      userId: USER,
+      text: 'проверь три вещи по очереди',
+      mode: 'action',
+      tools: [echoTool(order)],
+      store: null,
+      chatFn: chat,
+      profile: PROFILE,
+      now: NOW,
+      clock: () => clock,
+    });
+
+    expect(calls).toBe(4);
+    expect(order).toEqual(['tool:1', 'tool:2', 'tool:3']);
+    expect(result.stopReason).toBe('final');
+    expect(result.reply).toBe('Готово за 4 вызова.');
+  });
+
+  it('многофункциональная тулза с isReadOnlyCall не считается изменением в deadlineReply и идёт в параллельный батч', async () => {
+    const events: string[] = [];
+    let clock = 0;
+    const readOnlyActionTool: Tool = {
+      name: 'manage_docs',
+      effect: { kind: 'mutate' },
+      isReadOnlyCall: (args) =>
+        ['list', 'read'].includes(String(args.action ?? '').trim().toLowerCase()),
+      description: 'Управление документацией',
+      schema: { type: 'object', properties: { action: { type: 'string' } } },
+      run: async (args) => {
+        const act = String(args.action ?? '');
+        events.push(`start:${act}`);
+        await Promise.resolve();
+        events.push(`end:${act}`);
+        if (act === 'list') {
+          clock += 20_000;
+          return 'Главы: 01_finances';
+        }
+        clock += 20_000;
+        return 'Глава обновлена.';
+      },
+    };
+    const simpleReadTool: Tool = {
+      name: 'get_fin_balances',
+      effect: { kind: 'read' },
+      description: 'Балансы',
+      schema: { type: 'object', properties: {} },
+      run: async () => {
+        events.push('start:balances');
+        await Promise.resolve();
+        events.push('end:balances');
+        return 'Баланс: 100 EUR';
+      },
+    };
+
+    // 1. Read-действие (list) в параллельном батче с get_fin_balances -> попадает в «собрал», не в «Выполнено»
+    let calls = 0;
+    const readRun = await runAgent({
+      userId: USER,
+      text: 'покажи главы и балансы',
+      mode: 'action',
+      tools: [readOnlyActionTool, simpleReadTool],
+      store: null,
+      chatFn: async () => {
+        calls += 1;
+        clock += 2_000;
+        if (calls === 1) {
+          return {
+            content: '',
+            toolCalls: [
+              { id: 'c1', name: 'manage_docs', args: { action: 'list' } },
+              { id: 'c2', name: 'get_fin_balances', args: {} },
+            ],
+          };
+        }
+        return { content: 'готово', toolCalls: [] };
+      },
+      profile: PROFILE,
+      now: NOW,
+      clock: () => clock,
+    });
+
+    expect(readRun.stopReason).toBe('step_limit');
+    expect(readRun.reply).toContain('Успел собрать вот это');
+    expect(readRun.reply).not.toContain('Выполнено до остановки');
+    // Оба чтения стартовали до завершения первого (параллельный батч)
+    expect(events.slice(0, 2)).toEqual(['start:list', 'start:balances']);
+
+    // 2. Write-действие (update) -> попадает в «Выполнено до остановки»
+    clock = 0;
+    calls = 0;
+    const writeRun = await runAgent({
+      userId: USER,
+      text: 'обнови главу',
+      mode: 'action',
+      tools: [readOnlyActionTool],
+      store: null,
+      chatFn: async () => {
+        calls += 1;
+        clock += 2_000;
+        if (calls === 1) {
+          return {
+            content: '',
+            toolCalls: [{ id: 'c1', name: 'manage_docs', args: { action: 'update' } }],
+          };
+        }
+        return { content: 'готово', toolCalls: [] };
+      },
+      profile: PROFILE,
+      now: NOW,
+      clock: () => clock,
+    });
+
+    expect(writeRun.stopReason).toBe('step_limit');
+    expect(writeRun.reply).toContain('Выполнено до остановки');
+    expect(writeRun.reply).toContain('Глава обновлена.');
+  });
 });

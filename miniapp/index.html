@@ -27,11 +27,11 @@
             var wa = window.Telegram && window.Telegram.WebApp;
             root.innerHTML =
               '<div style="padding:60px 24px;text-align:center;font-family:-apple-system,system-ui,sans-serif;color:#e5e7eb">' +
-              '<div style="font-size:40px">📡</div>' +
+              '<div style="width:40px;height:40px;margin:0 auto;border:2px solid #f59e0b;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:24px;font-weight:700;color:#f59e0b">!</div>' +
               '<h3 style="margin:12px 0 8px">Приложение не запустилось</h3>' +
               '<p style="font-size:13px;opacity:.7;line-height:1.4;word-break:break-word">' +
               (reasons.length ? reasons.slice(0, 3).join('<br>').replace(/</g, '&lt;') : 'Нет ответа от скрипта. Проверьте соединение.') +
-              '</p><button onclick="location.reload()" style="margin-top:16px;padding:10px 24px;border-radius:12px;border:0;background:#6366f1;color:#fff;font-size:14px">🔄 Перезагрузить</button>' +
+              '</p><button onclick="location.reload()" style="margin-top:16px;padding:10px 24px;border-radius:12px;border:0;background:#f59e0b;color:#0a0b0e;font-weight:600;font-size:14px">Перезагрузить</button>' +
               (wa ? '' : '<p style="font-size:11px;opacity:.5;margin-top:12px">Telegram WebApp SDK не загрузился</p>') +
               '</div>';
           }

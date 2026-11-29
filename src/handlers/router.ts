@@ -264,6 +264,8 @@ export interface IngestContext {
   replyContext?: string;
   /** Тип источника: текст, голос, фото. */
   source?: 'text' | 'voice' | 'photo';
+  /** Момент старта пайплайна до STT/подготовки, мс (для расчёта оставшегося бюджета хода). */
+  startedAtMs?: number;
 }
 
 export type TextIngestHandler = (ctx: IngestContext) => Promise<void>;

@@ -247,7 +247,7 @@ export const TasksTab: React.FC<TasksTabProps> = ({
               {handleToggleItemType && (
                 <button
                   type="button"
-                  className={`task-type-chip ${task.item_type === 'event' ? 'is-event' : 'is-task'}`}
+                  className={`task-item-type-chip ${task.item_type === 'event' ? 'is-event' : 'is-task'}`}
                   title={
                     task.item_type === 'event'
                       ? t('tasks.switchToTaskTitle')
@@ -265,7 +265,7 @@ export const TasksTab: React.FC<TasksTabProps> = ({
               {/* Overdue highlight badge */}
               {overdueBadge && (
                 <span className="badge-overdue tabular-nums">
-                  <Clock size={11} strokeWidth={1.75} />
+                  <Clock size={11} strokeWidth={1.75} aria-hidden="true" />
                   {overdueBadge}
                 </span>
               )}
@@ -289,7 +289,7 @@ export const TasksTab: React.FC<TasksTabProps> = ({
               {/* Due date badge */}
               {formattedDueDate && (
                 <span className={`badge-due-date ${isDueOverdue ? 'badge-overdue' : ''} tabular-nums`}>
-                  <Calendar size={11} strokeWidth={1.75} />
+                  <Calendar size={11} strokeWidth={1.75} aria-hidden="true" />
                   {isDueOverdue ? t('tasks.dueOverduePrefix') : t('tasks.duePrefix')}
                   {formattedDueDate}
                 </span>
@@ -298,7 +298,7 @@ export const TasksTab: React.FC<TasksTabProps> = ({
               {/* Reminder badge (only when different from due date or when due date is absent) */}
               {showDistinctReminder && formattedRemindDate && (
                 <span className={`badge-reminder ${isRemindOverdue ? 'badge-overdue' : ''} tabular-nums`}>
-                  <Clock size={11} strokeWidth={1.75} />
+                  <Clock size={11} strokeWidth={1.75} aria-hidden="true" />
                   {isRemindOverdue ? t('tasks.remindOverduePrefix') : t('tasks.remindPrefix')}
                   {formattedRemindDate}
                 </span>
@@ -354,7 +354,7 @@ export const TasksTab: React.FC<TasksTabProps> = ({
                 title={t('tasks.rescheduleTodayTitle')}
                 aria-label={t('tasks.rescheduleTodayAria', { title: task.title })}
               >
-                <CalendarCheck size={13} strokeWidth={1.75} />
+                <CalendarCheck size={13} strokeWidth={1.75} aria-hidden="true" />
                 <span>{t('tasks.rescheduleToday')}</span>
               </button>
             )}
@@ -813,7 +813,7 @@ export const TasksTab: React.FC<TasksTabProps> = ({
                 className={`filter-chip chip-overdue ${taskFilter === 'overdue' ? 'active' : ''} tabular-nums`}
                 onClick={() => { triggerHaptic('light'); setTaskFilter('overdue'); }}
               >
-                <Clock size={12} strokeWidth={1.75} />
+                <Clock size={12} strokeWidth={1.75} aria-hidden="true" />
                 {t('tasks.requireAttention', { count: totalOverdueCount })}
               </button>
             )}
@@ -822,7 +822,7 @@ export const TasksTab: React.FC<TasksTabProps> = ({
               className={`filter-chip ${taskFilter === 'dated' ? 'active' : ''}`}
               onClick={() => { triggerHaptic('light'); setTaskFilter('dated'); }}
             >
-              <Calendar size={12} strokeWidth={1.75} />
+              <Calendar size={12} strokeWidth={1.75} aria-hidden="true" />
               {t('tasks.dated')}
             </button>
             <button
@@ -872,7 +872,7 @@ export const TasksTab: React.FC<TasksTabProps> = ({
               }}
             >
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <Clock size={16} strokeWidth={1.75} color="var(--attention-warm)" />
+                <Clock size={16} strokeWidth={1.75} color="var(--attention-warm)" aria-hidden="true" />
                 <span className="tabular-nums">{t('tasks.needActualization', { count: overdueGroup.tasks.length })}</span>
               </div>
               {isActuallyOverdueExpanded ? (
@@ -890,41 +890,16 @@ export const TasksTab: React.FC<TasksTabProps> = ({
           </div>
         )}
 
-        {/* Dedicated Section: 📅 Расписание / Мероприятия */}
+        {/* Dedicated Section: Расписание / Мероприятия */}
         {activeEvents && activeEvents.length > 0 && (
-          <div
-            className="events-dedicated-section"
-            style={{
-              marginBottom: 12,
-              padding: '10px 12px',
-              borderRadius: 14,
-              background: 'var(--bg-surface)',
-              border: '1px solid var(--accent-sky-border)',
-            }}
-          >
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                marginBottom: 8,
-              }}
-            >
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 6,
-                  fontSize: 13,
-                  fontWeight: 600,
-                  color: 'var(--accent-sky)',
-                }}
-              >
-                <Calendar size={15} strokeWidth={1.75} />
+          <div className="events-dedicated-section">
+            <div className="events-dedicated-header">
+              <div className="events-dedicated-title">
+                <Calendar size={15} strokeWidth={1.75} aria-hidden="true" />
                 <span>{t('tasks.scheduleEvents', { count: activeEvents.length })}</span>
               </div>
             </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            <div className="events-dedicated-list">
               {activeEvents.map((eventTask) => renderTaskCard(eventTask))}
             </div>
           </div>
@@ -1037,7 +1012,7 @@ export const TasksTab: React.FC<TasksTabProps> = ({
                   aria-expanded={isDistantExpanded}
                 >
                   <div className="distant-horizon-title-wrap">
-                    <Calendar size={15} strokeWidth={1.75} className="distant-horizon-icon" />
+                    <Calendar size={15} strokeWidth={1.75} className="distant-horizon-icon" aria-hidden="true" />
                     <span className="distant-horizon-title">{t('tasks.distantHorizon')}</span>
                     <span className="distant-horizon-count tabular-nums">{totalDistantTasksCount}</span>
                   </div>
@@ -1146,7 +1121,7 @@ export const TasksTab: React.FC<TasksTabProps> = ({
               onClick={() => setShowCompleted(!showCompleted)}
               style={{ display: 'flex', alignItems: 'center', gap: 6, width: '100%', justifyContent: 'center' }}
             >
-              <Calendar size={14} strokeWidth={1.75} />
+              <Calendar size={14} strokeWidth={1.75} aria-hidden="true" />
               <span className="tabular-nums">{t('tasks.completedCount', { count: completedTasks.length })}</span>
               {showCompleted ? <ChevronDown size={14} strokeWidth={1.75} /> : <ChevronRight size={14} strokeWidth={1.75} />}
             </button>

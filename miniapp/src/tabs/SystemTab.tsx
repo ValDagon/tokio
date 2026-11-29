@@ -877,7 +877,7 @@ export const SystemTab: React.FC<SystemTabProps> = ({
                   fontSize: 12,
                   fontWeight: active ? 700 : 500,
                   background: active ? 'var(--accent-color)' : 'transparent',
-                  color: active ? 'var(--accent-text, #0c0d10)' : 'var(--text-secondary)',
+                  color: active ? 'var(--accent-text, #0a0b0e)' : 'var(--text-secondary)',
                   transition: 'all 0.15s ease',
                 }}
               >

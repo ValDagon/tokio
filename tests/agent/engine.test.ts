@@ -641,7 +641,8 @@ describe('runAgent: персонализация из профиля', () => {
 
     const prompt = chat.requests[0]?.systemPrompt ?? '';
     expect(prompt).toContain('- echo: Возвращает переданный текст как есть');
-    expect(prompt).toContain('Аргументы: {"type":"object"');
+    expect(prompt).not.toContain('Аргументы: ');
+    expect(chat.requests[0]?.tools?.[0]?.parameters).toMatchObject({ type: 'object' });
   });
 });
 

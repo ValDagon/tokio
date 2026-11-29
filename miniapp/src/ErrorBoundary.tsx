@@ -39,7 +39,7 @@ export class ErrorBoundary extends Component<Props, State> {
             padding: 24,
             textAlign: 'center',
             color: 'var(--text-primary, #f8fafc)',
-            background: 'var(--bg-color, #0b0d14)',
+            background: 'var(--bg-canvas, #0a0b0e)',
             fontFamily: 'inherit',
           }}
         >
@@ -70,7 +70,7 @@ export class ErrorBoundary extends Component<Props, State> {
               padding: '10px 22px',
               borderRadius: 12,
               background: 'var(--accent-color, #f59e0b)',
-              color: 'var(--accent-text, #0c0d10)',
+              color: 'var(--accent-text, #0a0b0e)',
               fontWeight: 600,
               fontSize: 14,
               cursor: 'pointer',

@@ -385,4 +385,35 @@ describe('MU-3B — сигнатура отказа голоса', () => {
     expect(aggregates[0]?.count).toBe(1);
     expect(aggregates[0]?.recoveredAt).toBeTruthy();
   });
+
+  it('учитывает время STT перед вызовом агента и сжимает turnBudgetMs с полом 14 с', async () => {
+    let fakeNow = 1_700_000_000_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
+    try {
+      (api as any).getFileContent = vi.fn().mockImplementation(async () => {
+        fakeNow += 1_000;
+        return new Uint8Array([1, 2, 3]);
+      });
+      vi.spyOn(sttModule, 'tryTranscribe').mockImplementation(async () => {
+        fakeNow += 3_000;
+        return { text: 'покажи баланс' } as any;
+      });
+      runAgentMock.mockResolvedValueOnce({
+        reply: 'Баланс: 100 EUR.',
+        mode: 'action',
+        steps: [],
+        stopReason: 'final',
+        thread: [],
+        appliedSkillIds: [],
+      });
+
+      await handleUpdate(voiceMessage({ message_id: 630 }));
+
+      expect(runAgentMock).toHaveBeenCalledTimes(1);
+      const callArgs = runAgentMock.mock.calls[0]?.[0] as { turnBudgetMs?: number };
+      expect(callArgs.turnBudgetMs).toBe(22_000);
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
 });
