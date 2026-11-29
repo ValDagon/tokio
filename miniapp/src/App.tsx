@@ -322,9 +322,9 @@ export function App() {
             isFs = true;
           } catch { /* unsupported in older clients */ }
           try { wa.disableVerticalSwipes?.(); } catch { /* unsupported in older clients */ }
-          try { wa.setHeaderColor?.('#0c0d10'); } catch { /* ignore */ }
-          try { wa.setBackgroundColor?.('#0c0d10'); } catch { /* ignore */ }
-          try { wa.setBottomBarColor?.('#0c0d10'); } catch { /* ignore */ }
+          try { wa.setHeaderColor?.('#0a0b0e'); } catch { /* ignore */ }
+          try { wa.setBackgroundColor?.('#0a0b0e'); } catch { /* ignore */ }
+          try { wa.setBottomBarColor?.('#0a0b0e'); } catch { /* ignore */ }
 
           document.body.classList.add('in-telegram');
           const isActuallyFs = Boolean(wa.isFullscreen) || isFs;
@@ -1593,8 +1593,8 @@ export function App() {
   return (
     <div className="app-container">
       {dataSource !== 'live' && (
-        <div className="stale-data-banner" role="status">
-          <WifiOff size={14} />
+        <div className="stale-data-banner" role="status" aria-live="polite">
+          <WifiOff size={14} strokeWidth={1.75} aria-hidden="true" />
           <span>
             {dataSource === 'cache'
               ? t('errors.staleCacheBanner')
@@ -1605,21 +1605,22 @@ export function App() {
       {/* Header */}
       <header className="app-header">
         <div className="brand">
-          <div className="brand-mark">
-            <Compass size={18} strokeWidth={1.75} />
+          <div className="brand-mark" aria-hidden="true">
+            <Compass size={17} strokeWidth={1.75} aria-hidden="true" />
           </div>
-          <span className="brand-title">{uiConfig.brand.assistantName}</span>
+          <h1 className="brand-title">{uiConfig.brand.assistantName}</h1>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        <div className="app-header-actions">
           <button
+            type="button"
             className="btn-icon"
             onClick={handleOpenTrash}
             title={t('header.trash')}
             aria-label={t('header.openTrash')}
             style={{ position: 'relative' }}
           >
-            <Trash2 size={17} strokeWidth={1.75} />
+            <Trash2 size={17} strokeWidth={1.75} aria-hidden="true" />
             {trashData && trashData.total_count > 0 && (
               <span className="header-badge tabular-nums">{trashData.total_count}</span>
             )}
@@ -1627,12 +1628,18 @@ export function App() {
 
           {uiConfig.features.calmModeUi && (
             <button
+              type="button"
               className={`btn-icon ${lowStimulation ? 'active' : ''}`}
               onClick={toggleLowStimulation}
               title={lowStimulation ? t('header.calmModeOn') : t('header.calmModeOff')}
               aria-label={lowStimulation ? t('header.switchCalmOff') : t('header.switchCalmOn')}
+              aria-pressed={lowStimulation}
             >
-              {lowStimulation ? <EyeOff size={18} strokeWidth={1.75} /> : <Eye size={18} strokeWidth={1.75} />}
+              {lowStimulation ? (
+                <EyeOff size={18} strokeWidth={1.75} aria-hidden="true" />
+              ) : (
+                <Eye size={18} strokeWidth={1.75} aria-hidden="true" />
+              )}
             </button>
           )}
         </div>
@@ -1643,11 +1650,11 @@ export function App() {
         {(() => {
           type NavKey = 'today' | 'tasks' | 'finances' | 'notes' | 'assistant';
           const ALL_TABS: readonly { id: NavKey; label: string; icon: React.ReactNode }[] = [
-            { id: 'today', label: t('nav.today'), icon: <Compass size={17} strokeWidth={1.75} /> },
-            { id: 'tasks', label: t('nav.tasks'), icon: <ListTodo size={17} strokeWidth={1.75} /> },
-            { id: 'finances', label: t('nav.finances'), icon: <Wallet size={17} strokeWidth={1.75} /> },
-            { id: 'notes', label: t('nav.notes'), icon: <FileText size={17} strokeWidth={1.75} /> },
-            { id: 'assistant', label: t('nav.system'), icon: <Brain size={17} strokeWidth={1.75} /> },
+            { id: 'today', label: t('nav.today'), icon: <Compass size={18} strokeWidth={1.75} aria-hidden="true" /> },
+            { id: 'tasks', label: t('nav.tasks'), icon: <ListTodo size={18} strokeWidth={1.75} aria-hidden="true" /> },
+            { id: 'finances', label: t('nav.finances'), icon: <Wallet size={18} strokeWidth={1.75} aria-hidden="true" /> },
+            { id: 'notes', label: t('nav.notes'), icon: <FileText size={18} strokeWidth={1.75} aria-hidden="true" /> },
+            { id: 'assistant', label: t('nav.system'), icon: <Brain size={18} strokeWidth={1.75} aria-hidden="true" /> },
           ];
           const tabMap = new Map(ALL_TABS.map((tab) => [tab.id, tab] as const));
           const seenTabs = new Set<NavKey>();
@@ -1664,6 +1671,7 @@ export function App() {
           return renderedTabs.map((tab) => (
             <button
               key={tab.id}
+              type="button"
               role="tab"
               aria-selected={activeTab === tab.id}
               className={`nav-tab ${activeTab === tab.id ? 'active' : ''}`}

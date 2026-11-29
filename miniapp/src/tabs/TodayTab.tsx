@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Compass,
   ArrowRight,
+  ChevronRight,
   Plus,
   Clock,
   Sparkles,
@@ -49,10 +50,27 @@ export const TodayTab: React.FC<TodayTabProps> = ({
   // Sunday Recovery Rule: day 0 is Sunday
   const isSunday = currentDate.getDay() === 0;
 
+  const formattedDate = useMemo(() => {
+    try {
+      const raw = new Intl.DateTimeFormat(locale || undefined, {
+        weekday: 'long',
+        day: 'numeric',
+        month: 'long',
+      }).format(currentDate);
+      return raw.charAt(0).toUpperCase() + raw.slice(1);
+    } catch {
+      return currentDate.toLocaleDateString();
+    }
+  }, [currentDate, locale]);
+
   // Strictly filter only tasks scheduled for Today (or overdue from earlier), never future days or undated backlog
   const todayTasks = useMemo(() => {
     const active = tasks.filter((t) => t.status === 'todo');
-    const startOfToday = new Date(currentDate.getFullYear(), currentDate.getMonth(), currentDate.getDate()).getTime();
+    const startOfToday = new Date(
+      currentDate.getFullYear(),
+      currentDate.getMonth(),
+      currentDate.getDate(),
+    ).getTime();
     const startOfTomorrow = startOfToday + 24 * 60 * 60 * 1000;
 
     const dueTodayOrOverdue = active.filter((t) => {
@@ -69,18 +87,18 @@ export const TodayTab: React.FC<TodayTabProps> = ({
     return [...dueTodayOrOverdue].sort((a, b) => {
       if (isSunday) {
         const aIsRecovery = Boolean(
-          a.category_name && (/быт/i.test(a.category_name) || /хобби/i.test(a.category_name))
+          a.category_name && (/быт/i.test(a.category_name) || /хобби/i.test(a.category_name)),
         );
         const bIsRecovery = Boolean(
-          b.category_name && (/быт/i.test(b.category_name) || /хобби/i.test(b.category_name))
+          b.category_name && (/быт/i.test(b.category_name) || /хобби/i.test(b.category_name)),
         );
         if (aIsRecovery !== bIsRecovery) {
           return aIsRecovery ? -1 : 1;
         }
       }
 
-      const getTime = (t: Task) => {
-        const d = t.due_at || t.remind_at;
+      const getTime = (task: Task) => {
+        const d = task.due_at || task.remind_at;
         return d ? new Date(d).getTime() : 0;
       };
 
@@ -104,9 +122,8 @@ export const TodayTab: React.FC<TodayTabProps> = ({
     ? focusTask.steps.findIndex((s) => s.status === 'todo')
     : -1;
   const hasStep = uncompletedStepIdx !== -1 && focusTask?.steps;
-  const heroStepTitle = hasStep && focusTask?.steps
-    ? focusTask.steps[uncompletedStepIdx].title
-    : focusTask?.title || '';
+  const heroStepTitle =
+    hasStep && focusTask?.steps ? focusTask.steps[uncompletedStepIdx].title : focusTask?.title || '';
   const focusTaskTime = focusTask ? getTaskTimeDisplay(focusTask, currentDate.getTime(), locale) : null;
 
   // Remaining today tasks (excluding focusTask so it is never duplicated below)
@@ -123,8 +140,16 @@ export const TodayTab: React.FC<TodayTabProps> = ({
   const nextLiability = useMemo(() => {
     const todayDay = currentDate.getDate();
     const unpaid = liabilities.filter(
-      (l) => l.is_active && typeof l.payment_day === 'number' && !l.is_paid_this_month &&
-      !(l.notes?.toLowerCase().includes('заморож') || l.notes?.toLowerCase().includes('пауз') || l.notes?.toLowerCase().includes('frozen') || (l as Liability & { is_frozen?: boolean }).is_frozen)
+      (l) =>
+        l.is_active &&
+        typeof l.payment_day === 'number' &&
+        !l.is_paid_this_month &&
+        !(
+          l.notes?.toLowerCase().includes('заморож') ||
+          l.notes?.toLowerCase().includes('пауз') ||
+          l.notes?.toLowerCase().includes('frozen') ||
+          (l as Liability & { is_frozen?: boolean }).is_frozen
+        ),
     );
     if (unpaid.length === 0) return null;
 
@@ -153,43 +178,47 @@ export const TodayTab: React.FC<TodayTabProps> = ({
     }
   };
 
+  const currSym = getCurrencySymbol(baseCurrency);
+  const visibleFocusCount = Math.min(todayTasks.length, effectiveFocusLimit);
+
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+    <div className="today-container">
+      {/* Quiet Date & Focus Counter Row */}
+      <div className="today-date-row">
+        <span className="today-date-label">{formattedDate}</span>
+        {visibleFocusCount > 0 && (
+          <span className="today-count-pill tabular-nums">
+            {visibleFocusCount} / {effectiveFocusLimit}
+          </span>
+        )}
+      </div>
+
       {/* Sunday Recovery Banner */}
       {isSunday && (
         <div className="sunday-recovery-banner">
-          <Sun size={20} strokeWidth={1.75} color="var(--accent-emerald)" style={{ flexShrink: 0 }} />
+          <Sun size={18} strokeWidth={1.75} className="sunday-recovery-icon" aria-hidden="true" />
           <span>{t('today.sundayBanner')}</span>
         </div>
       )}
 
       {/* 1. Primary Hero Card */}
       {focusTask ? (
-        <div className="micro-step-hero">
+        <section className="micro-step-hero" aria-label={t('today.nextStep')}>
           <div className="micro-step-eyebrow">
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <Zap size={14} strokeWidth={1.75} />
+            <div className="micro-step-eyebrow-label">
+              <Zap size={14} strokeWidth={1.75} aria-hidden="true" />
               <span>{t('today.nextStep')}</span>
             </div>
             <button
               type="button"
-              className="btn-link"
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 4,
-                fontSize: 12.5,
-                color: 'var(--accent-color)',
-                fontWeight: 500,
-                padding: 0,
-              }}
+              className="today-inline-link"
               onClick={() => {
                 triggerHaptic('light');
                 onNavigateTab('tasks');
               }}
             >
               <span>{t('today.allTasks')}</span>
-              <ArrowRight size={13} strokeWidth={1.75} />
+              <ArrowRight size={13} strokeWidth={1.75} aria-hidden="true" />
             </button>
           </div>
 
@@ -211,106 +240,92 @@ export const TodayTab: React.FC<TodayTabProps> = ({
                 }
               }}
             />
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <div className="micro-step-title">{heroStepTitle}</div>
-              <div className="micro-step-parent" style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginTop: 4 }}>
-                {hasStep && <span>{t('today.inTask', { title: focusTask.title })}</span>}
-                {focusTask.item_type === 'event' && (
-                  <span className="task-cat-badge" style={{ background: 'rgba(99, 102, 241, 0.15)', color: '#818cf8', borderColor: 'rgba(99, 102, 241, 0.3)' }}>
-                    {t('today.eventBadge')}
-                  </span>
-                )}
-                {focusTask.category_name && (
-                  <span className="task-cat-badge">
-                    {focusTask.category_name}
-                    {focusTask.subcategory_name ? ` · ${focusTask.subcategory_name}` : ''}
-                  </span>
-                )}
-                {focusTaskTime && (
-                  <span className={`task-time-text ${focusTaskTime.isPast ? 'is-past' : 'is-upcoming'} tabular-nums`}>
-                    <Clock size={11} strokeWidth={1.75} style={{ display: 'inline', verticalAlign: '-1px', marginRight: 2 }} />
-                    {focusTaskTime.timeStr}
-                  </span>
-                )}
-              </div>
+            <div className="today-hero-content">
+              <h2 className="micro-step-title">{heroStepTitle}</h2>
+              {(hasStep || focusTask.item_type === 'event' || focusTask.category_name || focusTaskTime) && (
+                <div className="micro-step-parent">
+                  {hasStep && <span>{t('today.inTask', { title: focusTask.title })}</span>}
+                  {focusTask.item_type === 'event' && (
+                    <span className="task-cat-badge today-event-badge">{t('today.eventBadge')}</span>
+                  )}
+                  {focusTask.category_name && (
+                    <span className="task-cat-badge">
+                      {focusTask.category_name}
+                      {focusTask.subcategory_name ? ` · ${focusTask.subcategory_name}` : ''}
+                    </span>
+                  )}
+                  {focusTaskTime && (
+                    <span
+                      className={`task-time-text ${focusTaskTime.isPast ? 'is-past' : 'is-upcoming'} tabular-nums`}
+                    >
+                      <Clock size={11} strokeWidth={1.75} className="today-clock-icon" aria-hidden="true" />
+                      {focusTaskTime.timeStr}
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
           </div>
-        </div>
+        </section>
       ) : (
-        <div className="micro-step-hero" style={{ padding: '18px 16px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', width: '100%' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <CheckCircle2 size={24} strokeWidth={1.75} color="var(--accent-emerald)" style={{ flexShrink: 0 }} />
-              <div className="micro-step-title" style={{ fontSize: 14, fontWeight: 500 }}>
-                {t('today.noTasksToday')}
-              </div>
+        <section className="micro-step-hero micro-step-hero--empty" aria-label={t('today.nextStep')}>
+          <div className="today-empty-row">
+            <div className="today-empty-main">
+              <CheckCircle2
+                size={22}
+                strokeWidth={1.75}
+                className="today-empty-icon"
+                aria-hidden="true"
+              />
+              <span className="today-empty-text">{t('today.noTasksToday')}</span>
             </div>
             <button
               type="button"
-              className="btn-link"
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 4,
-                fontSize: 12.5,
-                color: 'var(--accent-color)',
-                fontWeight: 500,
-                whiteSpace: 'nowrap',
-              }}
+              className="today-inline-link"
               onClick={() => {
                 triggerHaptic('light');
                 onNavigateTab('tasks');
               }}
             >
               <span>{t('today.byDays')}</span>
-              <ArrowRight size={13} strokeWidth={1.75} />
+              <ArrowRight size={13} strokeWidth={1.75} aria-hidden="true" />
             </button>
           </div>
-        </div>
+        </section>
       )}
 
-      {/* 2. Support Block 1 */}
+      {/* 2. Support Block 1: Grouped Remaining Focus List */}
       {remainingTodayTasks.length > 0 && (
-        <div className="today-section-card">
-          <div className="today-section-header">
+        <section className="today-list-group" aria-label={t('today.moreToday', { count: remainingTodayTasks.length })}>
+          <div className="today-section-header today-list-header">
             <div className="today-section-title">
-              <Compass size={16} strokeWidth={1.75} color="var(--accent-color)" />
-              <span className="tabular-nums">{t('today.moreToday', { count: remainingTodayTasks.length })}</span>
+              <Compass size={15} strokeWidth={1.75} className="today-accent-icon" aria-hidden="true" />
+              <span className="tabular-nums">
+                {t('today.moreToday', { count: remainingTodayTasks.length })}
+              </span>
             </div>
           </div>
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+          <div className="today-task-list">
             {remainingTodayTasks.map((task) => {
               const timeDisplay = getTaskTimeDisplay(task, currentDate.getTime(), locale);
               return (
-                <div
-                  key={task.id}
-                  className="task-card"
-                  style={{
-                    margin: 0,
-                    padding: '9px 12px',
-                    background: 'var(--bg-surface)',
-                  }}
-                >
-                  <div className="task-main" style={{ gap: 10 }}>
-                    <button
-                      type="button"
-                      className="checkbox-btn"
-                      aria-label={t('today.markTaskDone', { title: task.title })}
-                      onClick={() => {
-                        triggerHaptic('success');
-                        handleToggleTask(task);
-                      }}
-                    />
-                    <div className="task-info" style={{ flex: 1, minWidth: 0 }}>
-                      <span className="task-title" style={{ fontSize: 14 }}>
-                        {task.title}
-                      </span>
-                      <div className="task-meta" style={{ marginTop: 2 }}>
+                <div key={task.id} className="today-task-row">
+                  <button
+                    type="button"
+                    className="checkbox-btn"
+                    aria-label={t('today.markTaskDone', { title: task.title })}
+                    onClick={() => {
+                      triggerHaptic('success');
+                      handleToggleTask(task);
+                    }}
+                  />
+                  <div className="today-task-row-body">
+                    <span className="today-task-row-title">{task.title}</span>
+                    {(task.item_type === 'event' || task.category_name || timeDisplay) && (
+                      <div className="today-task-row-meta">
                         {task.item_type === 'event' && (
-                          <span className="task-cat-badge" style={{ background: 'rgba(99, 102, 241, 0.15)', color: '#818cf8', borderColor: 'rgba(99, 102, 241, 0.3)' }}>
-                            {t('today.eventBadge')}
-                          </span>
+                          <span className="task-cat-badge today-event-badge">{t('today.eventBadge')}</span>
                         )}
                         {task.category_name && (
                           <span className="task-cat-badge">
@@ -319,92 +334,89 @@ export const TodayTab: React.FC<TodayTabProps> = ({
                           </span>
                         )}
                         {timeDisplay && (
-                          <span className={`task-time-text ${timeDisplay.isPast ? 'is-past' : 'is-upcoming'} tabular-nums`}>
-                            <Clock size={11} strokeWidth={1.75} style={{ display: 'inline', verticalAlign: '-1px', marginRight: 2 }} />
+                          <span
+                            className={`task-time-text ${timeDisplay.isPast ? 'is-past' : 'is-upcoming'} tabular-nums`}
+                          >
+                            <Clock
+                              size={11}
+                              strokeWidth={1.75}
+                              className="today-clock-icon"
+                              aria-hidden="true"
+                            />
                             {timeDisplay.timeStr}
                           </span>
                         )}
                       </div>
-                    </div>
+                    )}
                   </div>
                 </div>
               );
             })}
           </div>
-        </div>
+        </section>
       )}
 
-      {/* 3. Support Block 2 */}
-      {(() => {
-        const currSym = getCurrencySymbol(baseCurrency);
-        return (
-          <div
-            className="today-finance-strip"
-            onClick={() => {
-              triggerHaptic('light');
-              onNavigateTab('finances');
-            }}
-          >
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
-              <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                {reserveAmount > 0
-                  ? t('today.freeTodayReserve', { reserve: formatNumber(reserveAmount, { maximumFractionDigits: 0 }), currency: currSym })
-                  : t('today.freeToday')}
-              </span>
-              <span className="today-spendable-amount tabular-nums">
-                {runway
-                  ? t('today.perDay', { amount: formatNumber(Math.round(runway.safe_daily_spend_eur), { maximumFractionDigits: 0 }), currency: currSym })
-                  : t('today.openSummary')}
-              </span>
-            </div>
-            <div style={{ textAlign: 'right', display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2 }}>
-              <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>{t('today.nearestPayment')}</span>
-              <span
-                className="tabular-nums"
-                style={{
-                  fontSize: 12.5,
-                  fontWeight: 500,
-                  color: nextLiability ? 'var(--text-primary)' : 'var(--accent-emerald)',
-                }}
-              >
-                {nextLiability
-                  ? t('today.dayOfMonth', { day: nextLiability.payment_day ?? '', name: nextLiability.name })
-                  : t('today.monthPaymentsClosed')}
-              </span>
-            </div>
-          </div>
-        );
-      })()}
+      {/* 3. Support Block 2: Finance Glance Action Strip */}
+      <button
+        type="button"
+        className="today-finance-strip"
+        onClick={() => {
+          triggerHaptic('light');
+          onNavigateTab('finances');
+        }}
+      >
+        <div className="today-finance-col">
+          <span className="today-finance-label">
+            {reserveAmount > 0
+              ? t('today.freeTodayReserve', {
+                  reserve: formatNumber(reserveAmount, { maximumFractionDigits: 0 }),
+                  currency: currSym,
+                })
+              : t('today.freeToday')}
+          </span>
+          <span className="today-spendable-amount tabular-nums">
+            {runway
+              ? t('today.perDay', {
+                  amount: formatNumber(Math.round(runway.safe_daily_spend_eur), {
+                    maximumFractionDigits: 0,
+                  }),
+                  currency: currSym,
+                })
+              : t('today.openSummary')}
+          </span>
+        </div>
 
-      {/* 4. Support Block 3 */}
-      <div className="today-section-card">
+        <div className="today-finance-right">
+          <div className="today-finance-col today-finance-col--right">
+            <span className="today-finance-muted">{t('today.nearestPayment')}</span>
+            <span
+              className={`today-finance-payment tabular-nums ${nextLiability ? '' : 'is-closed'}`}
+            >
+              {nextLiability
+                ? t('today.dayOfMonth', {
+                    day: nextLiability.payment_day ?? '',
+                    name: nextLiability.name,
+                  })
+                : t('today.monthPaymentsClosed')}
+            </span>
+          </div>
+          <ChevronRight size={16} strokeWidth={1.75} className="today-finance-chevron" aria-hidden="true" />
+        </div>
+      </button>
+
+      {/* 4. Support Block 3: Quick Capture Dock */}
+      <section className="today-capture-bar" aria-label={t('today.quickCapture')}>
         <div className="today-section-header">
           <div className="today-section-title">
-            <Sparkles size={16} strokeWidth={1.75} color="var(--accent-color)" />
+            <Sparkles size={15} strokeWidth={1.75} className="today-accent-icon" aria-hidden="true" />
             <span>{t('today.quickCapture')}</span>
           </div>
-          <div
-            style={{
-              display: 'inline-flex',
-              gap: 3,
-              background: 'rgba(255, 255, 255, 0.05)',
-              padding: 2,
-              borderRadius: 14,
-            }}
-          >
+
+          <div className="capture-mode-switch" role="group" aria-label={t('today.quickCapture')}>
             <button
               type="button"
-              style={{
-                fontSize: 12,
-                padding: '3px 10px',
-                borderRadius: 12,
-                border: 'none',
-                cursor: 'pointer',
-                background: captureMode === 'task' ? 'var(--accent-color)' : 'transparent',
-                color: captureMode === 'task' ? 'var(--accent-text)' : 'var(--text-secondary)',
-                fontWeight: captureMode === 'task' ? 600 : 400,
-                transition: 'all var(--transition-speed)',
-              }}
+              aria-pressed={captureMode === 'task'}
+              className={`capture-mode-btn ${captureMode === 'task' ? 'active' : ''}`}
               onClick={() => {
                 triggerHaptic('light');
                 setCaptureMode('task');
@@ -414,17 +426,8 @@ export const TodayTab: React.FC<TodayTabProps> = ({
             </button>
             <button
               type="button"
-              style={{
-                fontSize: 12,
-                padding: '3px 10px',
-                borderRadius: 12,
-                border: 'none',
-                cursor: 'pointer',
-                background: captureMode === 'note' ? 'var(--accent-color)' : 'transparent',
-                color: captureMode === 'note' ? 'var(--accent-text)' : 'var(--text-secondary)',
-                fontWeight: captureMode === 'note' ? 600 : 400,
-                transition: 'all var(--transition-speed)',
-              }}
+              aria-pressed={captureMode === 'note'}
+              className={`capture-mode-btn ${captureMode === 'note' ? 'active' : ''}`}
               onClick={() => {
                 triggerHaptic('light');
                 setCaptureMode('note');
@@ -435,36 +438,32 @@ export const TodayTab: React.FC<TodayTabProps> = ({
           </div>
         </div>
 
-        <form onSubmit={handleCaptureSubmit} style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+        <form onSubmit={handleCaptureSubmit} className="today-capture-form">
+          <label htmlFor="today-quick-capture" className="sr-only">
+            {captureMode === 'task' ? t('today.taskPlaceholder') : t('today.notePlaceholder')}
+          </label>
           <input
+            id="today-quick-capture"
+            name="quickCapture"
             type="text"
-            className="input-field"
+            autoComplete="off"
+            className="input-field today-capture-input"
             placeholder={captureMode === 'task' ? t('today.taskPlaceholder') : t('today.notePlaceholder')}
             value={captureText}
             onChange={(e) => setCaptureText(e.target.value)}
             disabled={isCapturing}
-            style={{ flex: 1 }}
           />
           <button
             type="submit"
-            className="btn-primary"
+            className="btn-primary today-capture-submit"
             disabled={isCapturing || !captureText.trim()}
-            style={{
-              minWidth: 40,
-              height: 40,
-              padding: 0,
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              flexShrink: 0,
-            }}
             title={captureMode === 'task' ? t('today.createTask') : t('today.saveNote')}
             aria-label={captureMode === 'task' ? t('today.createTask') : t('today.saveNote')}
           >
-            <Plus size={16} strokeWidth={1.75} />
+            <Plus size={18} strokeWidth={1.85} aria-hidden="true" />
           </button>
         </form>
-      </div>
+      </section>
     </div>
   );
 };

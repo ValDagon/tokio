@@ -257,26 +257,6 @@ export const TasksTab: React.FC<TasksTabProps> = ({
                     e.stopPropagation();
                     handleToggleItemType(task);
                   }}
-                  style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 3,
-                    fontSize: 11,
-                    padding: '2px 7px',
-                    borderRadius: 10,
-                    border:
-                      task.item_type === 'event'
-                        ? '1px solid rgba(99, 102, 241, 0.4)'
-                        : '1px solid var(--border-hairline)',
-                    background:
-                      task.item_type === 'event'
-                        ? 'rgba(99, 102, 241, 0.15)'
-                        : 'var(--bg-surface-elevated)',
-                    color: task.item_type === 'event' ? '#818cf8' : 'var(--text-muted)',
-                    cursor: 'pointer',
-                    userSelect: 'none',
-                    whiteSpace: 'nowrap',
-                  }}
                 >
                   {task.item_type === 'event' ? t('tasks.eventItemChip') : t('tasks.taskItemChip')}
                 </button>
@@ -699,12 +679,12 @@ export const TasksTab: React.FC<TasksTabProps> = ({
                   type="button"
                   style={{
                     padding: '3px 8px',
-                    fontSize: 11.5,
+                    fontSize: 12.5,
                     borderRadius: 6,
                     border: 'none',
                     cursor: 'pointer',
-                    background: newTaskItemType === 'event' ? '#6366f1' : 'transparent',
-                    color: newTaskItemType === 'event' ? '#ffffff' : 'var(--text-muted)',
+                    background: newTaskItemType === 'event' ? 'var(--accent-sky)' : 'transparent',
+                    color: newTaskItemType === 'event' ? 'var(--accent-text)' : 'var(--text-muted)',
                     fontWeight: newTaskItemType === 'event' ? 600 : 400,
                   }}
                   onClick={() => {
@@ -919,7 +899,7 @@ export const TasksTab: React.FC<TasksTabProps> = ({
               padding: '10px 12px',
               borderRadius: 14,
               background: 'var(--bg-surface)',
-              border: '1px solid rgba(99, 102, 241, 0.25)',
+              border: '1px solid var(--accent-sky-border)',
             }}
           >
             <div
@@ -937,7 +917,7 @@ export const TasksTab: React.FC<TasksTabProps> = ({
                   gap: 6,
                   fontSize: 13,
                   fontWeight: 600,
-                  color: '#818cf8',
+                  color: 'var(--accent-sky)',
                 }}
               >
                 <Calendar size={15} strokeWidth={1.75} />
