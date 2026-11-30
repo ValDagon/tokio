@@ -69,7 +69,7 @@ npx tgcloud push && npx tgcloud migrate --yes
 
 - `src/lib/db/tables.ts` & `src/schema.ts`: Single-source 24-table SQLite schema (`users`, `tasks`, `accounts`, `transactions`, `liabilities`, `notes`, `entities`, `relations`, `medications`, `due_jobs`, `agent_state`, `feedback`, etc.).
 - `src/lib/dal/`: Tenant-scoped SQLite Data Access Layer.
-- `src/lib/agent/`: Native ReAct loop (`engine.ts`, `prompts.ts`, `constants.ts`) and 60 tools (`tools/index.ts`; the count is locked by `tests/agent/boot.test.ts`).
+- `src/lib/agent/`: Native ReAct loop (`engine.ts`, `prompts.ts`, `constants.ts`) and 75 tools (`tools/index.ts`; the count is locked by `tests/agent/boot.test.ts`).
 - `src/handlers/`: Telegram update handlers (`message.ts`, `callback_query.ts`, `router.ts`, `ingest.ts`, `onboarding.ts`, `keyboards.ts`, `formatting.ts`).
 - `src/endpoints/rpc.ts`: Unified RPC gateway for the Mini App (`POST /api/rpc`) with Telegram `initData` HMAC-SHA256 validation.
 - `src/lib/overlay.ts` & `src/lib/i18n.ts`: Runtime entrypoints compiled from `overlay/` (or `example/overlay/`) and `locales/*.json` by `scripts/compile-runtime-assets.mjs`.

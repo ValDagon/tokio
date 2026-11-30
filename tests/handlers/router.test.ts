@@ -1041,6 +1041,9 @@ describe('routeMessage: /skills', () => {
     expect(text).toContain('inbox-triage');
     expect(text).toContain('daily-focus');
     expect(text).toContain('черновиков и активных процедур пока нет');
+    expect(text).not.toContain('without lo…');
+    expect(text).not.toContain('AD…');
+    expect(text).not.toMatch(/[,;:\s]…/);
     expect(callsOf('sendMessage')[0]?.params.reply_markup).toBeUndefined();
   });
 

@@ -13,14 +13,15 @@ import { callsOf, resetApi, resetDb, sqliteDDL } from '../mocks/sdk';
 import { TABLES } from '../../src/db/tables';
 import { createTableStatements } from '../../src/db/ddl';
 import { resetConfigCache } from '../../src/lib/config';
-import { ensureUser } from '../../src/lib/dal/users';
-import { resolveReplyMarkup, safeAnswer, safeEdit } from '../../src/handlers/formatting';
+import { ensureUser, updateUser } from '../../src/lib/dal/users';
+import { markdownToTelegramHtml, resolveReplyMarkup, safeAnswer, safeEdit } from '../../src/handlers/formatting';
 import {
   getBackupInlineKeyboard,
   getCommandsKeyboard,
   getMainKeyboard,
 } from '../../src/handlers/keyboards';
-import { resetRouterSeams, routeMessage } from '../../src/handlers/router';
+import { SUPPORTED_LOCALES } from '../../src/lib/i18n';
+import { buildMenuText, resetRouterSeams, routeMessage } from '../../src/handlers/router';
 import type { Message } from '../../src/handlers/message';
 
 const USER = 601;
@@ -97,6 +98,34 @@ describe('клавиатура в ответах роутера', () => {
     const text = String(sent.text ?? '');
     for (const label of ['Новая сессия', 'Скиллы', 'Сводка', 'Диагностика', 'Разобрать', 'Команды']) {
       expect(text).toContain(label);
+    }
+    expect(text).toContain('<code>/menu</code>).');
+    expect(text).toContain('ℹ️\u00A0Помощь');
+    expect(text).toContain('⌨️\u00A0Команды\u00A0›');
+    for (const line of text.split('\n')) {
+      expect(line.split(' · ').length).toBeLessThanOrEqual(3);
+    }
+  });
+
+  it('/menu respects user locale and renders clean footer italics across all 4 locales', async () => {
+    await updateUser(USER, { language: 'en' });
+    await routeMessage(msg('/menu'));
+    const sent = firstSent();
+    expect(sent.reply_markup).toEqual(getMainKeyboard('en'));
+    const text = String(sent.text ?? '');
+    expect(text).toContain('Main screen');
+    expect(text).toContain('Balance');
+    expect(text).toContain('ℹ️\u00A0Help');
+    expect(text).toContain('<code>/menu</code>).');
+    for (const line of text.split('\n')) {
+      expect(line.split(' · ').length).toBeLessThanOrEqual(3);
+    }
+
+    for (const loc of SUPPORTED_LOCALES) {
+      const rendered = markdownToTelegramHtml(buildMenuText(loc));
+      expect(rendered, `broken footer italics for ${loc}`).toContain('<i>');
+      expect(rendered, `missing <code>/menu</code> for ${loc}`).toContain('<code>/menu</code>');
+      expect(rendered).not.toMatch(/\s+<\/code>|\s+_$/m);
     }
   });
 

@@ -204,18 +204,41 @@ export const ASK_HINT_TEXT =
 export const DASHBOARD_UNAVAILABLE_TEXT =
   '🚀 Дашборд пока не подключён: адрес Mini App не задан в окружении.';
 
-/** `/menu`: короткий перечень экранов двухслойной клавиатуры. */
-export const MENU_TEXT = [
-  '🧭 **Главный экран** — быстрые действия в 2 ряда:',
-  '',
-  '🧹 Новая сессия · 🧩 Скиллы · 📊 Сводка',
-  '🩺 Диагностика · 🧠 Разобрать · ⌨️ Команды ›',
-  '',
-  'В слое **«⌨️ Команды ›»**:',
-  '💰 Баланс · 💳 Долги · 🎯 Задачи · 📥 Инбокс · ☀️ Дайджест · 💊 Аптечка · 📋 Бэклог · 📥 Бэкап · 🔑 Ключ · 🌐 Язык · ℹ️ Помощь',
-  '',
-  '_Клавиатура сворачивается в иконку ⊞ после нажатия и всегда раскрывается в 1 клик (или через_ `/menu` _)._',
-].join('\n');
+/** Связывает ведущий эмодзи и стрелку с текстом кнопки через неразрывный пробел. */
+function glueButtonLabel(label: string): string {
+  return label.replace(/^(\S+)\s+/, '$1\u00A0').replace(/\s+›$/, '\u00A0›');
+}
+
+function formatMenuRows(locale: LocaleCode, rows: ReadonlyArray<ReadonlyArray<string>>): string[] {
+  return rows.map((row) => row.map((key) => glueButtonLabel(t(locale, key))).join(' · '));
+}
+
+/** `/menu`: короткий перечень экранов двухслойной клавиатуры на языке пользователя. */
+export function buildMenuText(locale: LocaleCode = 'ru'): string {
+  const mainRows = formatMenuRows(locale, [
+    ['keyboards.newSession', 'keyboards.skills', 'keyboards.status'],
+    ['keyboards.diagnostics', 'keyboards.triage', 'keyboards.commands'],
+  ]);
+  const commandRows = formatMenuRows(locale, [
+    ['keyboards.balance', 'keyboards.debts', 'keyboards.tasks'],
+    ['keyboards.inbox', 'keyboards.digest', 'keyboards.meds'],
+    ['keyboards.backlog', 'keyboards.backup', 'keyboards.byok'],
+    ['keyboards.lang', 'keyboards.help'],
+  ]);
+  return [
+    t(locale, 'keyboards.menuHeader'),
+    '',
+    ...mainRows,
+    '',
+    t(locale, 'keyboards.menuCommandsLayer', { commands: glueButtonLabel(t(locale, 'keyboards.commands')) }),
+    ...commandRows,
+    '',
+    t(locale, 'keyboards.menuFooter'),
+  ].join('\n');
+}
+
+/** `/menu`: совместимая константа для русской локали. */
+export const MENU_TEXT = buildMenuText('ru');
 
 /** Текст `/backlog`, когда очередь пуста (паритет с upstream). */
 export const BACKLOG_EMPTY_TEXT =
@@ -812,7 +835,7 @@ async function handleByok(userId: number, chatId: number, keyArg?: string): Prom
 async function handleMenu(userId: number, chatId: number): Promise<void> {
   const locale = await loadUserLocale(userId);
   await applyMenuButton(chatId, locale);
-  await safeAnswer(chatId, MENU_TEXT, {
+  await safeAnswer(chatId, buildMenuText(locale), {
     replyMarkup: getMainKeyboard(locale),
     keepReplyKeyboard: true,
   });
@@ -1171,6 +1194,20 @@ function truncateSafeEscapedHtml(escaped: string, limit: number): string {
   return `${escaped.slice(0, cut)}\n…`;
 }
 
+/** Обрезает строку по границе слова (без висячих запятых и обрывков слов). */
+function truncateAtWord(value: string, max: number): string {
+  const clean = value.trim().replace(/\s+/g, ' ');
+  if (clean.length <= max) return clean;
+  const hard = Math.max(1, max - 1);
+  let slice = clean.slice(0, hard);
+  const spaceIdx = slice.lastIndexOf(' ');
+  if (spaceIdx >= Math.floor(hard * 0.5)) {
+    slice = slice.slice(0, spaceIdx);
+  }
+  slice = slice.replace(/[\s,;:\-—]+$/, '');
+  return `${slice || clean.slice(0, hard)}…`;
+}
+
 async function renderSkillsOverview(
   userId: number,
   locale: LocaleCode,
@@ -1205,7 +1242,7 @@ async function renderSkillsOverview(
     usedLen += 1 + lines[lines.length - 1]!.length;
   } else {
     for (const s of builtin.slice(0, 8)) {
-      const line = `• <code>${escapeAmpLtGt(s.id)}</code> — ${escapeAmpLtGt(truncate(s.description, 85))}`;
+      const line = `• <code>${escapeAmpLtGt(s.id)}</code> — ${escapeAmpLtGt(truncateAtWord(s.description, 85))}`;
       if (!fitsLine(line)) break;
       lines.push(line);
       usedLen += 1 + line.length;
