@@ -360,11 +360,80 @@ async function listOpenRoots(ctx: ToolContext): Promise<TaskRow[]> {
   return tasks;
 }
 
-/** Поиск задачи по названию: точное совпадение без регистра, иначе подстрока. */
-function matchTask(tasks: readonly TaskRow[], query: string): TaskRow | null {
-  const needle = query.trim().toLowerCase();
-  if (!needle) return null;
-  return tasks.find((task) => task.title.toLowerCase().includes(needle)) ?? null;
+/** Поиск задачи по точному ID или названию с fail-closed проверкой неоднозначности. */
+function formatTaskCandidate(task: TaskRow, timeZone: string): string {
+  const parts: string[] = [`[#${task.id}] «${task.title}»`];
+  const remindAt = fromIso(task.remindAt);
+  const dueAt = fromIso(task.dueAt);
+  if (remindAt) {
+    parts.push(`⏰ ${shortDate(remindAt, timeZone)}`);
+  } else if (dueAt) {
+    parts.push(`📅 ${formatDate(dueAt, timeZone).slice(0, 5)}`);
+  }
+  return parts.join(' ');
+}
+
+function resolveTaskTarget(
+  tasks: readonly TaskRow[],
+  target: { taskId?: number; query: string | null },
+  timeZone: string,
+): { ok: true; task: TaskRow } | { ok: false; outcome: ToolOutcome } {
+  if (target.taskId !== undefined) {
+    const exact = tasks.find((task) => task.id === target.taskId);
+    if (!exact) {
+      return { ok: false, outcome: fail(`Не нашёл открытую задачу с ID #${target.taskId}.`) };
+    }
+    return { ok: true, task: exact };
+  }
+
+  const query = target.query?.trim() ?? '';
+  const needle = query.toLowerCase();
+  if (!needle) {
+    return { ok: false, outcome: fail('Укажите задачу (query).') };
+  }
+
+  const exactMatches = tasks.filter((task) => task.title.trim().toLowerCase() === needle);
+  if (exactMatches.length === 1) return { ok: true, task: exactMatches[0]! };
+  if (exactMatches.length > 1) {
+    const list = exactMatches.map((task) => formatTaskCandidate(task, timeZone)).join('; ');
+    return {
+      ok: false,
+      outcome: fail(`Найдено несколько задач по запросу «${query}»: ${list}. Повторите вызов с точным task_id.`),
+    };
+  }
+
+  const partialMatches = tasks.filter((task) => task.title.toLowerCase().includes(needle));
+  if (partialMatches.length === 0) {
+    return { ok: false, outcome: fail(`Не нашёл открытую задачу, похожую на «${query}».`) };
+  }
+  if (partialMatches.length === 1) return { ok: true, task: partialMatches[0]! };
+
+  const list = partialMatches.map((task) => formatTaskCandidate(task, timeZone)).join('; ');
+  return {
+    ok: false,
+    outcome: fail(`Найдено несколько задач по запросу «${query}»: ${list}. Повторите вызов с точным task_id.`),
+  };
+}
+
+export function parseOptionalPositiveId(
+  raw: unknown,
+  field: string,
+): { ok: true; value?: number } | { ok: false; outcome: ToolOutcome } {
+  if (raw === undefined || raw === null) return { ok: true, value: undefined };
+  if (typeof raw === 'string' && raw.trim() === '') return { ok: true, value: undefined };
+  if (typeof raw === 'number') {
+    if (Number.isSafeInteger(raw) && raw > 0) return { ok: true, value: raw };
+    return { ok: false, outcome: fail(`${field} должен быть положительным целым числом.`) };
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (/^\d+$/.test(trimmed)) {
+      const parsed = Number(trimmed);
+      if (Number.isSafeInteger(parsed) && parsed > 0) return { ok: true, value: parsed };
+    }
+    return { ok: false, outcome: fail(`${field} должен быть положительным целым числом.`) };
+  }
+  return { ok: false, outcome: fail(`${field} должен быть положительным целым числом.`) };
 }
 
 // ---------------------------------------------------------------------------
@@ -643,17 +712,20 @@ async function addTasksBatch(args: ToolArgs, ctx: ToolContext): Promise<ToolOutc
  * следующую итерацию.
  */
 async function completeTaskTool(args: ToolArgs, ctx: ToolContext): Promise<ToolOutcome> {
+  const idRes = parseOptionalPositiveId(args.task_id, 'task_id');
+  if (!idRes.ok) return idRes.outcome;
   const query = asText(args.query);
-  if (!query) return fail('Укажите задачу (query).');
+  if (idRes.value === undefined && !query) return fail('Укажите задачу (query).');
 
   try {
     // Паритет с upstream: ищем среди ВСЕХ открытых задач (включая шаги), свежие сверху.
     const tasks = await listTasks(ctx.userId, { status: 'todo', limit: 500 });
-    const matched = matchTask(tasks, query);
-    if (!matched) return fail(`Не нашёл открытую задачу, похожую на «${query}».`);
+    const resolved = resolveTaskTarget(tasks, { taskId: idRes.value, query }, ctx.timezone);
+    if (!resolved.ok) return resolved.outcome;
+    const matched = resolved.task;
 
     const result = await completeTask(ctx.userId, matched.id);
-    if (!result.completed) return fail(`Не нашёл открытую задачу, похожую на «${query}».`);
+    if (!result.completed) return fail(`Не нашёл открытую задачу, похожую на «${query ?? `#${matched.id}`}».`);
 
     const next = result.nextTask;
     const nextPart = next
@@ -763,8 +835,12 @@ async function listTasksTool(args: ToolArgs, ctx: ToolContext): Promise<ToolOutc
       const sub = steps > 0 ? ` (${steps} шагов)` : '';
       const rec = task.recurrence ? ` 🔁 ${recurrenceRu(task.recurrence)}` : '';
       const remindAt = fromIso(task.remindAt);
+      const dueAt = fromIso(task.dueAt);
       const remind = remindAt ? ` ⏰ ${shortDate(remindAt, ctx.timezone)}` : '';
-      lines.push(`• ${task.title}${cat}${rec}${remind}${sub}`);
+      const dueShort = dueAt ? formatDate(dueAt, ctx.timezone).slice(0, 5) : '';
+      const remindShort = remindAt ? formatDate(remindAt, ctx.timezone).slice(0, 5) : '';
+      const due = dueAt && (!remindAt || dueShort !== remindShort) ? ` 📅 ${dueShort}` : '';
+      lines.push(`• ${task.title}${cat}${rec}${remind}${due}${sub} [#${task.id}]`);
     }
 
     return {
@@ -798,8 +874,10 @@ async function listTasksTool(args: ToolArgs, ctx: ToolContext): Promise<ToolOutc
  * Пустой набор изменений → `ok:false` (паритет с upstream).
  */
 async function updateTaskTool(args: ToolArgs, ctx: ToolContext): Promise<ToolOutcome> {
+  const idRes = parseOptionalPositiveId(args.task_id, 'task_id');
+  if (!idRes.ok) return idRes.outcome;
   const query = asText(args.query);
-  if (!query) return fail('Укажите задачу (query).');
+  if (idRes.value === undefined && !query) return fail('Укажите задачу (query).');
 
   const newTitle = args.new_title === undefined ? null : asText(args.new_title);
   const reminder = readReminder(args, ctx);
@@ -811,8 +889,9 @@ async function updateTaskTool(args: ToolArgs, ctx: ToolContext): Promise<ToolOut
 
   try {
     const roots = await listOpenRoots(ctx);
-    const task = matchTask(roots, query);
-    if (!task) return fail(`Не нашёл открытую задачу, похожую на «${query}».`);
+    const resolved = resolveTaskTarget(roots, { taskId: idRes.value, query }, ctx.timezone);
+    if (!resolved.ok) return resolved.outcome;
+    const task = resolved.task;
 
     const patch: Parameters<typeof updateTask>[2] = {};
     const changes: string[] = [];
@@ -918,7 +997,7 @@ async function updateTaskTool(args: ToolArgs, ctx: ToolContext): Promise<ToolOut
     }
 
     const updated = await updateTask(ctx.userId, task.id, patch);
-    if (!updated) return fail(`Не нашёл открытую задачу, похожую на «${query}».`);
+    if (!updated) return fail(`Не нашёл открытую задачу, похожую на «${query ?? `#${task.id}`}».`);
 
     const titleUsed = newTitle ?? task.title;
     return {
@@ -947,13 +1026,16 @@ async function updateTaskTool(args: ToolArgs, ctx: ToolContext): Promise<ToolOut
 
 /** Мягкое удаление задачи в корзину (30 дней). */
 async function deleteTaskTool(args: ToolArgs, ctx: ToolContext): Promise<ToolOutcome> {
+  const idRes = parseOptionalPositiveId(args.task_id, 'task_id');
+  if (!idRes.ok) return idRes.outcome;
   const query = asText(args.query);
-  if (!query) return fail('Укажите задачу (query).');
+  if (idRes.value === undefined && !query) return fail('Укажите задачу (query).');
 
   try {
     const roots = await listOpenRoots(ctx);
-    const task = matchTask(roots, query);
-    if (!task) return fail(`Не нашёл открытую задачу, похожую на «${query}».`);
+    const resolved = resolveTaskTarget(roots, { taskId: idRes.value, query }, ctx.timezone);
+    if (!resolved.ok) return resolved.outcome;
+    const task = resolved.task;
 
     const deleted = await softDeleteTask(ctx.userId, task.id);
     if (!deleted) return fail(`Не удалось удалить задачу «${task.title}».`);
@@ -1181,9 +1263,10 @@ export const tasksTools: Tool[] = [
     schema: {
       type: 'object',
       properties: {
-        query: { type: 'string', description: 'Название или фрагмент.' },
+        task_id: { type: 'number', description: 'Точный ID задачи из списка.' },
+        query: { type: 'string', description: 'Название или фрагмент (если без task_id).' },
       },
-      required: ['query'],
+      required: [],
     },
     run: completeTaskTool,
   },
@@ -1213,7 +1296,8 @@ export const tasksTools: Tool[] = [
     schema: {
       type: 'object',
       properties: {
-        query: { type: 'string', description: 'Название или фрагмент.' },
+        task_id: { type: 'number', description: 'Точный ID задачи из списка.' },
+        query: { type: 'string', description: 'Название или фрагмент (если без task_id).' },
         new_title: { type: 'string', description: 'Новое название.' },
         remind_at: { type: 'string', description: 'Напоминание ISO-8601.' },
         remind_in_minutes: {
@@ -1232,7 +1316,7 @@ export const tasksTools: Tool[] = [
           description: 'Правило повтора или "none".',
         },
       },
-      required: ['query'],
+      required: [],
     },
     run: updateTaskTool,
   },
@@ -1243,9 +1327,10 @@ export const tasksTools: Tool[] = [
     schema: {
       type: 'object',
       properties: {
-        query: { type: 'string', description: 'Название или фрагмент.' },
+        task_id: { type: 'number', description: 'Точный ID задачи из списка.' },
+        query: { type: 'string', description: 'Название или фрагмент (если без task_id).' },
       },
-      required: ['query'],
+      required: [],
     },
     run: deleteTaskTool,
   },

@@ -161,7 +161,8 @@ describe('подтверждение живёт в kv', () => {
     const result = await askDelete();
 
     expect(result.stopReason).toBe('confirm');
-    expect(result.reply).toContain('delete_liability');
+    expect(result.reply).toContain('удаление обязательства');
+    expect(result.reply).not.toContain('delete_liability');
     // Данные не тронуты: вопрос — это вопрос, а не половинчатое удаление.
     expect(await listLiabilities(USER)).toHaveLength(1);
 

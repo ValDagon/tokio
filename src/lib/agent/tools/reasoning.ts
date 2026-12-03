@@ -259,14 +259,14 @@ async function synthesizeLifeContext(args: ToolArgs, ctx: ToolContext): Promise<
     if (notes.length > 0) {
       sections.push('\n📝 **Заметки и мысли:**');
       for (const note of notes) {
-        sections.push(`• [${note.column}] ${noteText(note)}`);
+        sections.push(`• [${note.column}] ${noteText(note)} [#${note.id}]`);
       }
     }
 
     if (rawNotes.length > 0) {
       sections.push('\n📥 **Свежие мысли и инбокс (raw / inbox):**');
       for (const note of rawNotes) {
-        sections.push(`• [${note.column}] ${snippet(noteText(note), 100)}`);
+        sections.push(`• [${note.column}] ${snippet(noteText(note), 100)} [#${note.id}]`);
       }
     }
 
@@ -296,7 +296,7 @@ async function synthesizeLifeContext(args: ToolArgs, ctx: ToolContext): Promise<
         .filter((liability) => liability.monthlyPaymentCents > 0)
         .map(
           (liability) =>
-            `${liability.name}: ${formatMoney(liability.monthlyPaymentCents, liability.currency)} (день ${liability.paymentDay ?? '—'})`,
+            `${liability.name}: ${formatMoney(liability.monthlyPaymentCents, liability.currency)} (день ${liability.paymentDay ?? '—'}) [#${liability.id}]`,
         );
 
       sections.push('\n💳 **Финансовые обязательства:**');
@@ -311,7 +311,7 @@ async function synthesizeLifeContext(args: ToolArgs, ctx: ToolContext): Promise<
       for (const task of tasks) {
         const name = task.categoryId !== null ? categoryNames.get(task.categoryId) : undefined;
         const category = name ? ` [${name}]` : '';
-        sections.push(`• ${task.title}${category}`);
+        sections.push(`• ${task.title}${category} [#${task.id}]`);
       }
     }
 
@@ -319,7 +319,7 @@ async function synthesizeLifeContext(args: ToolArgs, ctx: ToolContext): Promise<
       sections.push('\n💊 **Приём препаратов:**');
       for (const medication of medications) {
         const times = medication.times.length > 0 ? ` в ${medication.times.join(', ')}` : '';
-        sections.push(`• ${medication.name} (${medication.dosage || '—'})${times}`);
+        sections.push(`• ${medication.name} (${medication.dosage || '—'})${times} [#${medication.id}]`);
       }
     }
 

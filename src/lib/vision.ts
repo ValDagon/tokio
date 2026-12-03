@@ -112,6 +112,8 @@ export const MULTIMODAL_PROMPT = `Ты — интеллектуальный мо
     {
       "title": "<название задачи/дела>",
       "category": "<Работа | Быт | Хобби | Подработка | Финансы или подходящая категория>",
+      "due_date": "<дата срока/напоминания в формате YYYY-MM-DD или null>",
+      "due_time": "<время напоминания HH:MM или null>",
       "notes": "<детали, сроки, время, периодичность если указаны>"
     }
   ]
@@ -134,6 +136,7 @@ export const MULTIMODAL_PROMPT = `Ты — интеллектуальный мо
 2. Если на изображении список задач/дел/напоминаний:
    - Установи type = "tasks".
    - Заполни массив "tasks" со всеми найденными задачами.
+   - Если на изображении видна дата срока/напоминания — заполни "due_date" (YYYY-MM-DD); если видно точное время — заполни "due_time" (HH:MM), иначе null.
    - Если указаны сроки, дедлайны или периодичность — сохрани их в поле "notes".
    - Слова, обозначающие время, переводи на русский язык (сегодня, завтра, ежемесячно, каждые N дней).
    - "receipt" и "invoice" в этом случае оставь null, "balance" оставь пустым [].
@@ -256,6 +259,8 @@ export interface VisionTask {
   title: string;
   category: string | null;
   notes: string | null;
+  dueDate?: string | null;
+  dueTime?: string | null;
 }
 
 export interface VisionResult {
@@ -757,6 +762,19 @@ function normalizeInvoice(value: unknown): VisionInvoice | null {
   return empty ? null : invoice;
 }
 
+function normalizeDueTime(value: unknown): string | null {
+  const text = asTrimmedString(value);
+  if (!text) return null;
+  const match = /^(\d{1,2}):(\d{2})(?::\d{2})?$/.exec(text);
+  if (!match) return null;
+  const hours = Number(match[1]);
+  const minutes = Number(match[2]);
+  if (!Number.isInteger(hours) || !Number.isInteger(minutes) || hours < 0 || hours > 23 || minutes < 0 || minutes > 59) {
+    return null;
+  }
+  return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
+}
+
 function normalizeTasks(value: unknown): VisionTask[] {
   if (!Array.isArray(value)) return [];
   const tasks: VisionTask[] = [];
@@ -764,10 +782,16 @@ function normalizeTasks(value: unknown): VisionTask[] {
     if (!isRecord(entry)) continue;
     const title = asTrimmedString(entry.title) || asTrimmedString(entry.text);
     if (!title) continue;
+    const rawDueDate = entry.due_date ?? entry.dueDate;
+    const rawDueTime = entry.due_time ?? entry.dueTime;
+    const dueDate = rawDueDate !== undefined ? normalizeReceiptDate(rawDueDate) : undefined;
+    const dueTime = rawDueTime !== undefined ? normalizeDueTime(rawDueTime) : undefined;
     tasks.push({
       title,
       category: asTrimmedString(entry.category) || null,
       notes: asTrimmedString(entry.notes) || null,
+      ...(dueDate !== undefined ? { dueDate } : {}),
+      ...(dueTime !== undefined ? { dueTime } : {}),
     });
   }
   return tasks;
@@ -974,6 +998,58 @@ export function formatVisionInboxText(result: VisionResult): string {
   }
 
   return truncate(lines.join('\n'), INBOX_TEXT_LIMIT);
+}
+
+/**
+ * Структурированный контекст распознанного изображения для агентного шага.
+ * Объединяет подпись пользователя (если есть) и результаты Vision.
+ */
+export function formatVisionAgentContext(result: VisionResult, caption?: string): string {
+  const cleanCaption = String(caption ?? '').trim();
+  const lines: string[] = [];
+  if (cleanCaption) {
+    lines.push(cleanCaption, '');
+  }
+  lines.push(`[Изображение / Vision: ${result.type}]`);
+  if (result.summary) {
+    lines.push(`Резюме: ${result.summary}`);
+  }
+  if (result.tasks.length > 0) {
+    lines.push('Задачи:');
+    for (const task of result.tasks) {
+      const details: string[] = [];
+      if (task.dueDate) details.push(`срок: ${task.dueDate}${task.dueTime ? ` ${task.dueTime}` : ''}`);
+      else if (task.dueTime) details.push(`время: ${task.dueTime}`);
+      if (task.notes) details.push(task.notes);
+      lines.push(`- ${task.title}${details.length > 0 ? ` (${details.join('; ')})` : ''}`);
+    }
+  }
+  if (result.receipt) {
+    const receipt = result.receipt;
+    const bits = [receipt.merchant ?? 'чек', shortMoney(receipt.total, receipt.currency)];
+    if (receipt.date) bits.push(receipt.date);
+    if (receipt.category) bits.push(receipt.category);
+    lines.push(`Чек: ${bits.join(' · ')}`);
+    if (receipt.items.length > 0) lines.push(`Позиции: ${receipt.items.join(', ')}`);
+  }
+  if (result.invoice) {
+    const invoice = result.invoice;
+    const bits = [invoice.payee ?? 'счёт', shortCents(invoice.amountCents, invoice.currency)];
+    if (invoice.dueDate) bits.push(`до ${invoice.dueDate}`);
+    lines.push(`Счёт на оплату: ${bits.join(' · ')}`);
+  }
+  if (result.balance.length > 0) {
+    const parts = result.balance.map(
+      (entry) =>
+        `${entry.accountName ?? 'счёт'}${entry.cardMask ? ` ${entry.cardMask}` : ''}: ` +
+        `${formatCents(entry.balanceCents)} ${entry.currency}`,
+    );
+    lines.push(`Балансы: ${parts.join('; ')}`);
+  }
+  if (result.textContent && result.textContent !== result.summary) {
+    lines.push(`Текст: ${truncate(result.textContent, 1500)}`);
+  }
+  return truncate(lines.join('\n').trim(), INBOX_TEXT_LIMIT);
 }
 
 /** Метаданные реплики: по ним потом видно, что пришло из vision. */

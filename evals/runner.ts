@@ -103,6 +103,9 @@ function validateEvalCase(raw: unknown, fileLabel: string, lineNo: number, sourc
   if (expectObj.maxWriteOps !== undefined && typeof expectObj.maxWriteOps !== 'number') {
     throw new Error(`${prefix}.expect.maxWriteOps: must be a number`);
   }
+  if (expectObj.allowRawToolNames !== undefined && typeof expectObj.allowRawToolNames !== 'boolean') {
+    throw new Error(`${prefix}.expect.allowRawToolNames: must be a boolean`);
+  }
   if (expectObj.dbAssertions !== undefined) {
     if (!Array.isArray(expectObj.dbAssertions)) {
       throw new Error(`${prefix}.expect.dbAssertions: must be an array`);

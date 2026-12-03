@@ -30,7 +30,9 @@ import {
   findAccountCandidates,
   findLastTransaction,
   findLiabilityByName,
+  getAccount,
   getBudget,
+  getLiability,
   getTransactionGroup,
   listAccounts,
   listBudgets,
@@ -209,7 +211,7 @@ function intArg(value: unknown): number | undefined | null {
   if (value === undefined || value === null) return undefined;
   if (typeof value === 'string' && value.trim() === '') return undefined;
   if (typeof value === 'number') {
-    return Number.isFinite(value) && Number.isInteger(value) ? value : null;
+    return Number.isSafeInteger(value) ? value : null;
   }
   if (typeof value === 'string') {
     const trimmed = value.trim();
@@ -248,27 +250,86 @@ const VALID_ACCOUNT_ENVELOPES: readonly AccountEnvelope[] = ['spendable', 'reser
 
 const VALID_TX_KINDS: readonly TransactionKind[] = ['expense', 'income', 'transfer', 'exchange'];
 
-async function findLiabilityAnyStatus(userId: number, name: string): Promise<LiabilityRow | null> {
-  const active = await findLiabilityByName(userId, name);
-  if (active) return active;
+function parseOptionalPositiveId(
+  raw: unknown,
+  field: string,
+): { ok: true; value?: number } | { ok: false; outcome: ToolOutcome } {
+  const parsed = intArg(raw);
+  if (parsed === null || (parsed !== undefined && parsed <= 0)) {
+    return { ok: false, outcome: fail(`${field} должен быть положительным целым числом.`) };
+  }
+  return { ok: true, value: parsed };
+}
 
-  const needle = name.trim().toLowerCase();
-  if (!needle) return null;
-  const all = await listLiabilities(userId, 'all');
-  const exact = all.find((item) => item.name.toLowerCase() === needle);
-  if (exact) return exact;
-  return (
-    all.find(
-      (item) => item.name.toLowerCase().includes(needle) || needle.includes(item.name.toLowerCase()),
-    ) ?? null
+function formatAccountCandidate(account: AccountRow): string {
+  return `[#${account.id}] ${account.name} (${account.currency})`;
+}
+
+function formatLiabilityCandidate(item: LiabilityRow): string {
+  return `[#${item.id}] ${item.name} (${item.currency})`;
+}
+
+async function resolveSingleLiabilityTarget(
+  ctx: ToolContext,
+  target: { liabilityId?: number; liabilityName?: string; includeInactive?: boolean },
+  missingPrompt = 'Укажите обязательство: liability_name или liability_id.',
+): Promise<{ liability: LiabilityRow } | ToolOutcome> {
+  if (target.liabilityId !== undefined) {
+    const found = await getLiability(ctx.userId, target.liabilityId);
+    if (!found || (!target.includeInactive && !found.isActive)) {
+      return fail(`Обязательство с ID #${target.liabilityId} не найдено.`);
+    }
+    return { liability: found };
+  }
+
+  const name = target.liabilityName?.trim() ?? '';
+  if (!name) return fail(missingPrompt);
+
+  const needle = name.toLowerCase();
+  const scope = target.includeInactive ? 'all' : 'active';
+  const pool = await listLiabilities(ctx.userId, scope);
+
+  const exactMatches = pool.filter((item) => item.name.trim().toLowerCase() === needle);
+  if (exactMatches.length === 1) return { liability: exactMatches[0]! };
+  if (exactMatches.length > 1) {
+    const list = exactMatches.map(formatLiabilityCandidate).join(', ');
+    return fail(`Найдено несколько обязательств: ${list}. Повторите вызов с точным liability_id.`);
+  }
+
+  const partialMatches = pool.filter(
+    (item) => item.name.toLowerCase().includes(needle) || needle.includes(item.name.toLowerCase()),
   );
+  if (partialMatches.length === 1) return { liability: partialMatches[0]! };
+  if (partialMatches.length > 1) {
+    const list = partialMatches.map(formatLiabilityCandidate).join(', ');
+    return fail(`Найдено несколько обязательств: ${list}. Повторите вызов с точным liability_id.`);
+  }
+
+  const active = scope === 'active' ? pool : await listLiabilities(ctx.userId, 'active');
+  return fail(`Обязательство «${name}» не найдено. Активные обязательства: ${joinLiabilities(active)}.`);
 }
 
 async function resolveSingleAccountForManagement(
   ctx: ToolContext,
-  name: string,
-  currency?: string,
+  target: { accountId?: number; accountName?: string; currency?: string },
 ): Promise<{ account: AccountRow } | ToolOutcome> {
+  if (target.accountId !== undefined) {
+    const found = await getAccount(ctx.userId, target.accountId);
+    if (!found) {
+      return fail(`Счёт с ID #${target.accountId} не найден.`);
+    }
+    if (target.currency && found.currency.toUpperCase() !== target.currency.toUpperCase()) {
+      return fail(
+        `Счёт [#${found.id}] «${found.name}» имеет валюту ${found.currency}, а не ${target.currency.toUpperCase()}.`,
+      );
+    }
+    return { account: found };
+  }
+
+  const name = target.accountName?.trim() ?? '';
+  if (!name) return fail('Укажите счёт: account_name или account_id.');
+
+  const currency = target.currency;
   let candidates = await findAccountCandidates(ctx.userId, name, currency);
   if (candidates.length === 0) {
     const prefs = await loadUserPrefs(ctx.userId).catch((): UserPrefs => ({}));
@@ -286,19 +347,23 @@ async function resolveSingleAccountForManagement(
 
   if (currency) {
     const wanted = currency.toUpperCase();
-    const matched = candidates.find((account) => account.currency.toUpperCase() === wanted);
-    if (!matched) {
+    const matched = candidates.filter((account) => account.currency.toUpperCase() === wanted);
+    if (matched.length === 0) {
       const currencies = candidates.map((account) => account.currency).join(', ');
       return fail(
         `Счёт «${name}» в валюте ${wanted} не найден. Доступные валюты для этого счёта: ${currencies}.`,
       );
     }
-    return { account: matched };
+    if (matched.length > 1) {
+      const list = matched.map(formatAccountCandidate).join(', ');
+      return fail(`Найдено несколько счетов: ${list}. Уточните account_id.`);
+    }
+    return { account: matched[0]! };
   }
 
   if (candidates.length > 1) {
-    const list = candidates.map((account) => `${account.name} (${account.currency})`).join(', ');
-    return fail(`Найдено несколько счетов: ${list}. Уточните currency.`);
+    const list = candidates.map(formatAccountCandidate).join(', ');
+    return fail(`Найдено несколько счетов: ${list}. Уточните account_id или currency.`);
   }
 
   return { account: candidates[0]! };
@@ -370,6 +435,12 @@ function accountOrFail(resolution: AccountResolution): { account: AccountRow } |
 }
 
 function isOutcome(value: { account: AccountRow } | ToolOutcome): value is ToolOutcome {
+  return 'ok' in value && 'content' in value;
+}
+
+function isLiabilityOutcome(
+  value: { liability: LiabilityRow } | ToolOutcome,
+): value is ToolOutcome {
   return 'ok' in value && 'content' in value;
 }
 
@@ -852,10 +923,14 @@ async function setBudgetTool(args: ToolArgs, ctx: ToolContext): Promise<ToolOutc
   }
 }
 
-/** Удалить месячный лимит бюджета по категории. */
+/** Удалить месячный лимит бюджета по budget_id или категории. */
 async function deleteBudgetTool(args: ToolArgs, ctx: ToolContext): Promise<ToolOutcome> {
-  const categoryName = requiredString(args, 'category_name');
-  if (!categoryName) return fail('Укажите категорию бюджета: category_name.');
+  const idRes = parseOptionalPositiveId(args.budget_id, 'budget_id');
+  if (!idRes.ok) return idRes.outcome;
+  const categoryName = stringArg(args, 'category_name');
+  if (idRes.value === undefined && !categoryName) {
+    return fail('Укажите категорию бюджета (category_name) или budget_id.');
+  }
 
   const monthRes = resolveTargetMonth(args.month, ctx);
   if (!monthRes.ok) return fail(monthRes.content);
@@ -863,10 +938,30 @@ async function deleteBudgetTool(args: ToolArgs, ctx: ToolContext): Promise<ToolO
 
   try {
     const categories = await listCategories(ctx.userId, 'expense');
-    const needle = categoryName.trim().toLowerCase();
+    if (idRes.value !== undefined) {
+      const budgets = await listBudgets(ctx.userId, month);
+      const existing = budgets.find((b) => b.id === idRes.value);
+      if (!existing) {
+        return fail(`Бюджет с ID #${idRes.value} на ${month} не найден.`);
+      }
+      const catName =
+        categories.find((c) => c.id === existing.categoryId)?.name ?? `#${existing.categoryId}`;
+      await deleteBudget(ctx.userId, existing.id);
+      return {
+        ok: true,
+        content: `Удалил бюджет на ${month} для «${catName}» (было ${formatCents(existing.limitAmountEurCents)} €).`,
+        data: {
+          budget_id: existing.id,
+          month,
+          category_id: existing.categoryId,
+        },
+      };
+    }
+
+    const needle = categoryName!.trim().toLowerCase();
     const category = categories.find((c) => c.name.trim().toLowerCase() === needle);
     if (!category) {
-      return fail(`Категория расходов «${categoryName}» не найдена.`);
+      return fail(`Категория расходов «${categoryName!}» не найдена.`);
     }
 
     const existing = await getBudget(ctx.userId, { month, categoryId: category.id });
@@ -984,6 +1079,7 @@ async function getBudgetPlanTool(args: ToolArgs, ctx: ToolContext): Promise<Tool
       budgetedSpentCents += spentCents;
       budgetedRemainingCents += remainingCents;
       return {
+        budget_id: b.id,
         category_id: b.categoryId,
         category_name: categoryNames.get(b.categoryId) ?? `#${b.categoryId}`,
         limit_cents: b.limitAmountEurCents,
@@ -1024,7 +1120,7 @@ async function getBudgetPlanTool(args: ToolArgs, ctx: ToolContext): Promise<Tool
             ? `перерасход ${formatCents(row.overspent_cents)} €`
             : `остаток ${formatCents(row.remaining_cents)} €`;
         lines.push(
-          `• ${row.category_name}: ${formatCents(row.spent_cents)} € / ${formatCents(row.limit_cents)} € (${tail})`,
+          `• ${row.category_name}: ${formatCents(row.spent_cents)} € / ${formatCents(row.limit_cents)} € (${tail}) [#${row.budget_id}]`,
         );
       }
     } else {
@@ -1186,7 +1282,7 @@ async function getBalances(_args: ToolArgs, ctx: ToolContext): Promise<ToolOutco
         `• ${account.name} (${account.currency}): ${formatMoney(
           account.currentBalanceCents,
           account.currency,
-        )}`,
+        )} [#${account.id}]`,
       );
       try {
         totalEurCents += toBaseCents(account.currentBalanceCents, account.currency, rates);
@@ -1298,10 +1394,12 @@ async function setFxRate(args: ToolArgs, ctx: ToolContext): Promise<ToolOutcome>
 // set_account_balance
 // ---------------------------------------------------------------------------
 
-/** Установить точный баланс счёта (создать счёт, если его ещё нет). */
+/** Установить точный баланс счёта (или создать счёт, если его ещё нет). */
 async function setAccountBalanceTool(args: ToolArgs, ctx: ToolContext): Promise<ToolOutcome> {
-  const name = requiredString(args, 'account_name');
-  if (!name) return fail('Укажите счёт: account_name.');
+  const idRes = parseOptionalPositiveId(args.account_id, 'account_id');
+  if (!idRes.ok) return idRes.outcome;
+  const name = stringArg(args, 'account_name');
+  if (idRes.value === undefined && !name) return fail('Укажите счёт: account_name или account_id.');
 
   const currency = stringArg(args, 'currency')?.toUpperCase();
   const newBalanceCents = centsArg(args.new_balance);
@@ -1312,7 +1410,45 @@ async function setAccountBalanceTool(args: ToolArgs, ctx: ToolContext): Promise<
   }
 
   try {
-    const existing = await findAccountByName(ctx.userId, name, currency);
+    let existing: AccountRow | null = null;
+    if (idRes.value !== undefined) {
+      existing = await getAccount(ctx.userId, idRes.value);
+      if (!existing) {
+        return fail(`Счёт с ID #${idRes.value} не найден.`);
+      }
+      if (currency && existing.currency.toUpperCase() !== currency) {
+        return fail(
+          `Счёт [#${existing.id}] «${existing.name}» имеет валюту ${existing.currency}, а не ${currency}.`,
+        );
+      }
+    } else if (name) {
+      let candidates = await findAccountCandidates(ctx.userId, name, currency);
+      if (candidates.length === 0) {
+        const prefs = await loadUserPrefs(ctx.userId).catch((): UserPrefs => ({}));
+        const aliased = matchExplicitAccount(name, currency ?? ctx.baseCurrency, {
+          userFinancePrefs: prefs.finance,
+        });
+        if (aliased && aliased.toLowerCase() !== name.trim().toLowerCase()) {
+          candidates = await findAccountCandidates(ctx.userId, aliased, currency);
+        }
+      }
+
+      if (currency) {
+        const matched = candidates.filter((acc) => acc.currency.toUpperCase() === currency);
+        if (matched.length > 1) {
+          const list = matched.map(formatAccountCandidate).join(', ');
+          return fail(`Найдено несколько счетов: ${list}. Уточните account_id.`);
+        }
+        existing = matched[0] ?? null;
+      } else {
+        if (candidates.length > 1) {
+          const list = candidates.map(formatAccountCandidate).join(', ');
+          return fail(`Найдено несколько счетов: ${list}. Уточните account_id или currency.`);
+        }
+        existing = candidates[0] ?? null;
+      }
+    }
+
     if (existing) {
       if (
         existing.currentBalanceCents > 0 &&
@@ -1332,7 +1468,7 @@ async function setAccountBalanceTool(args: ToolArgs, ctx: ToolContext): Promise<
     }
 
     const created = await createAccount(ctx.userId, {
-      name,
+      name: name!,
       ...(currency ? { currency } : {}),
       initialBalanceCents: newBalanceCents,
     });
@@ -1573,8 +1709,10 @@ async function editLastTransaction(args: ToolArgs, ctx: ToolContext): Promise<To
 
 /** Сдвинуть баланс счёта на дельту (может быть отрицательной). */
 async function adjustAccountBalance(args: ToolArgs, ctx: ToolContext): Promise<ToolOutcome> {
-  const name = requiredString(args, 'account_name');
-  if (!name) return fail('Укажите счёт: account_name.');
+  const idRes = parseOptionalPositiveId(args.account_id, 'account_id');
+  if (!idRes.ok) return idRes.outcome;
+  const name = stringArg(args, 'account_name');
+  if (idRes.value === undefined && !name) return fail('Укажите счёт: account_name или account_id.');
 
   const currency = stringArg(args, 'currency')?.toUpperCase();
   const deltaCents = centsArg(args.delta);
@@ -1586,11 +1724,13 @@ async function adjustAccountBalance(args: ToolArgs, ctx: ToolContext): Promise<T
   if (deltaCents === 0) return fail('Дельта равна нулю — баланс не изменится.');
 
   try {
-    const account = await findAccountByName(ctx.userId, name, currency);
-    if (!account) {
-      const accounts = await listAccounts(ctx.userId, { includeInactive: true });
-      return fail(`Счёт «${name}» не найден. Доступные счета: ${joinAccounts(accounts)}.`);
-    }
+    const resolution = await resolveSingleAccountForManagement(ctx, {
+      accountId: idRes.value,
+      accountName: name,
+      currency,
+    });
+    if (isOutcome(resolution)) return resolution;
+    const account = resolution.account;
 
     const newBalanceCents = account.currentBalanceCents + deltaCents;
     if (newBalanceCents === 0 && account.currentBalanceCents > 0 && args.confirm !== true) {
@@ -1621,8 +1761,15 @@ async function adjustAccountBalance(args: ToolArgs, ctx: ToolContext): Promise<T
 
 /** Отметить платёж по обязательству за текущий месяц. */
 async function markLiabilityPaid(args: ToolArgs, ctx: ToolContext): Promise<ToolOutcome> {
-  const liabilityName = requiredString(args, 'liability_name');
-  if (!liabilityName) return fail('Укажите обязательство: liability_name.');
+  const liabIdRes = parseOptionalPositiveId(args.liability_id, 'liability_id');
+  if (!liabIdRes.ok) return liabIdRes.outcome;
+  const liabilityName = stringArg(args, 'liability_name');
+  if (liabIdRes.value === undefined && !liabilityName) {
+    return fail('Укажите обязательство: liability_name или liability_id.');
+  }
+
+  const accIdRes = parseOptionalPositiveId(args.account_id, 'account_id');
+  if (!accIdRes.ok) return accIdRes.outcome;
 
   const amountCents = optionalCents(args.amount);
   if (amountCents === null) {
@@ -1642,10 +1789,46 @@ async function markLiabilityPaid(args: ToolArgs, ctx: ToolContext): Promise<Tool
   const deductFromAccount = typeof deductRaw === 'boolean' ? deductRaw : undefined;
 
   try {
+    const resolvedLiability = await resolveSingleLiabilityTarget(
+      ctx,
+      { liabilityId: liabIdRes.value, liabilityName, includeInactive: false },
+      'Укажите обязательство: liability_name или liability_id.',
+    );
+    if (isLiabilityOutcome(resolvedLiability)) return resolvedLiability;
+
+    let resolvedAccountId = accIdRes.value;
+    if (resolvedAccountId !== undefined) {
+      const resolvedAccount = await resolveSingleAccountForManagement(ctx, {
+        accountId: resolvedAccountId,
+      });
+      if (isOutcome(resolvedAccount)) return resolvedAccount;
+      resolvedAccountId = resolvedAccount.account.id;
+    } else if (accountName) {
+      const firstAttempt = await resolveSingleAccountForManagement(ctx, {
+        accountName,
+        currency: resolvedLiability.liability.currency,
+      });
+      if (!isOutcome(firstAttempt)) {
+        resolvedAccountId = firstAttempt.account.id;
+      } else {
+        const missingInCurrency =
+          firstAttempt.content.includes(' в валюте ') && firstAttempt.content.includes(' не найден.');
+        if (!missingInCurrency) return firstAttempt;
+
+        const crossCurrency = await resolveSingleAccountForManagement(ctx, { accountName });
+        if (isOutcome(crossCurrency)) return crossCurrency;
+        resolvedAccountId = crossCurrency.account.id;
+      }
+    }
+
     const result = await payLiability(ctx.userId, {
-      liabilityName,
+      liabilityId: resolvedLiability.liability.id,
       ...(amountCents !== undefined ? { amountCents } : {}),
-      ...(accountName ? { accountName } : {}),
+      ...(resolvedAccountId !== undefined
+        ? { accountId: resolvedAccountId }
+        : accountName
+          ? { accountName }
+          : {}),
       ...(deductFromAccount !== undefined ? { deductFromAccount } : {}),
       ...(paymentDate ? { paymentDate } : {}),
     });
@@ -1686,7 +1869,7 @@ async function markLiabilityPaid(args: ToolArgs, ctx: ToolContext): Promise<Tool
     if (error instanceof LiabilityNotFoundError) {
       const active = await listLiabilities(ctx.userId, 'active').catch(() => []);
       return fail(
-        `Обязательство «${liabilityName}» не найдено. Активные обязательства: ${joinLiabilities(active)}.`,
+        `Обязательство «${liabilityName ?? `#${String(liabIdRes.value ?? '')}`}» не найдено. Активные обязательства: ${joinLiabilities(active)}.`,
       );
     }
     return fail(`Не удалось отметить платёж: ${errorText(error)}`);
@@ -1699,26 +1882,31 @@ async function markLiabilityPaid(args: ToolArgs, ctx: ToolContext): Promise<Tool
 
 /** Привязать обязательство к счёту, с которого оно оплачивается. */
 async function linkLiabilityAccount(args: ToolArgs, ctx: ToolContext): Promise<ToolOutcome> {
-  const liabilityName = requiredString(args, 'liability_name');
-  const accountName = requiredString(args, 'account_name');
-  if (!liabilityName || !accountName) {
-    return fail('Укажите обязательство (liability_name) и счёт (account_name).');
+  const liabIdRes = parseOptionalPositiveId(args.liability_id, 'liability_id');
+  if (!liabIdRes.ok) return liabIdRes.outcome;
+  const accIdRes = parseOptionalPositiveId(args.account_id, 'account_id');
+  if (!accIdRes.ok) return accIdRes.outcome;
+
+  const liabilityName = stringArg(args, 'liability_name');
+  const accountName = stringArg(args, 'account_name');
+  if ((liabIdRes.value === undefined && !liabilityName) || (accIdRes.value === undefined && !accountName)) {
+    return fail('Укажите обязательство (liability_name или liability_id) и счёт (account_name или account_id).');
   }
 
   try {
-    const liability = await findLiabilityByName(ctx.userId, liabilityName);
-    if (!liability) {
-      const active = await listLiabilities(ctx.userId, 'active');
-      return fail(
-        `Обязательство «${liabilityName}» не найдено. Активные обязательства: ${joinLiabilities(active)}.`,
-      );
-    }
+    const resolvedLiability = await resolveSingleLiabilityTarget(
+      ctx,
+      { liabilityId: liabIdRes.value, liabilityName, includeInactive: false },
+    );
+    if (isLiabilityOutcome(resolvedLiability)) return resolvedLiability;
+    const liability = resolvedLiability.liability;
 
-    const account = await findAccountByName(ctx.userId, accountName);
-    if (!account) {
-      const accounts = await listAccounts(ctx.userId, { includeInactive: true });
-      return fail(`Счёт «${accountName}» не найден. Доступные счета: ${joinAccounts(accounts)}.`);
-    }
+    const resolvedAccount = await resolveSingleAccountForManagement(ctx, {
+      accountId: accIdRes.value,
+      accountName,
+    });
+    if (isOutcome(resolvedAccount)) return resolvedAccount;
+    const account = resolvedAccount.account;
 
     const updated = await updateLiability(ctx.userId, liability.id, { accountId: account.id });
     return {
@@ -1798,7 +1986,7 @@ async function getLiabilities(_args: ToolArgs, ctx: ToolContext): Promise<ToolOu
         const paidMark = paidThisMonth ? ' [✅ Оплачен в этом месяце]' : '';
         lines.push(
           `• ${item.name}: ${formatCents(monthlyCents)} ${item.currency} ` +
-            `до ${item.endDate ?? '—'}${payInfo}${accInfo}${paidMark}`,
+            `до ${item.endDate ?? '—'}${payInfo}${accInfo}${paidMark} [#${item.id}]`,
         );
       }
     }
@@ -2060,8 +2248,12 @@ async function addLiabilityTool(args: ToolArgs, ctx: ToolContext): Promise<ToolO
 
 /** Обновить параметры обязательства, подписки или долга. */
 async function updateLiabilityTool(args: ToolArgs, ctx: ToolContext): Promise<ToolOutcome> {
-  const liabilityName = requiredString(args, 'liability_name');
-  if (!liabilityName) return fail('Укажите обязательство: liability_name.');
+  const idRes = parseOptionalPositiveId(args.liability_id, 'liability_id');
+  if (!idRes.ok) return idRes.outcome;
+  const liabilityName = stringArg(args, 'liability_name');
+  if (idRes.value === undefined && !liabilityName) {
+    return fail('Укажите обязательство: liability_name или liability_id.');
+  }
 
   const newName = stringArg(args, 'new_name');
   const currency = stringArg(args, 'currency')?.toUpperCase();
@@ -2124,13 +2316,12 @@ async function updateLiabilityTool(args: ToolArgs, ctx: ToolContext): Promise<To
   }
 
   try {
-    const existing = await findLiabilityAnyStatus(ctx.userId, liabilityName);
-    if (!existing) {
-      const active = await listLiabilities(ctx.userId, 'active');
-      return fail(
-        `Обязательство «${liabilityName}» не найдено. Активные обязательства: ${joinLiabilities(active)}.`,
-      );
-    }
+    const resolvedLiability = await resolveSingleLiabilityTarget(
+      ctx,
+      { liabilityId: idRes.value, liabilityName, includeInactive: true },
+    );
+    if (isLiabilityOutcome(resolvedLiability)) return resolvedLiability;
+    const existing = resolvedLiability.liability;
 
     const patch: Parameters<typeof updateLiability>[2] = {};
     const changes: string[] = [];
@@ -2219,17 +2410,20 @@ async function updateLiabilityTool(args: ToolArgs, ctx: ToolContext): Promise<To
 
 /** Удалить обязательство, подписку или долг из базы данных. */
 async function deleteLiabilityTool(args: ToolArgs, ctx: ToolContext): Promise<ToolOutcome> {
-  const liabilityName = requiredString(args, 'liability_name');
-  if (!liabilityName) return fail('Укажите обязательство для удаления: liability_name.');
+  const idRes = parseOptionalPositiveId(args.liability_id, 'liability_id');
+  if (!idRes.ok) return idRes.outcome;
+  const liabilityName = stringArg(args, 'liability_name');
+  if (idRes.value === undefined && !liabilityName) {
+    return fail('Укажите обязательство для удаления: liability_name или liability_id.');
+  }
 
   try {
-    const existing = await findLiabilityAnyStatus(ctx.userId, liabilityName);
-    if (!existing) {
-      const active = await listLiabilities(ctx.userId, 'active');
-      return fail(
-        `Обязательство «${liabilityName}» не найдено. Активные обязательства: ${joinLiabilities(active)}.`,
-      );
-    }
+    const resolvedLiability = await resolveSingleLiabilityTarget(
+      ctx,
+      { liabilityId: idRes.value, liabilityName, includeInactive: true },
+    );
+    if (isLiabilityOutcome(resolvedLiability)) return resolvedLiability;
+    const existing = resolvedLiability.liability;
 
     const deleted = await deleteLiability(ctx.userId, existing.id);
     if (!deleted) {
@@ -2309,8 +2503,10 @@ async function createAccountTool(args: ToolArgs, ctx: ToolContext): Promise<Tool
 }
 
 async function updateAccountTool(args: ToolArgs, ctx: ToolContext): Promise<ToolOutcome> {
-  const accountName = requiredString(args, 'account_name');
-  if (!accountName) return fail('Укажите счёт: account_name.');
+  const idRes = parseOptionalPositiveId(args.account_id, 'account_id');
+  if (!idRes.ok) return idRes.outcome;
+  const accountName = stringArg(args, 'account_name');
+  if (idRes.value === undefined && !accountName) return fail('Укажите счёт: account_name или account_id.');
 
   const currency = stringArg(args, 'currency')?.toUpperCase();
   const newName = stringArg(args, 'new_name');
@@ -2324,7 +2520,11 @@ async function updateAccountTool(args: ToolArgs, ctx: ToolContext): Promise<Tool
   }
 
   try {
-    const resolution = await resolveSingleAccountForManagement(ctx, accountName, currency);
+    const resolution = await resolveSingleAccountForManagement(ctx, {
+      accountId: idRes.value,
+      accountName,
+      currency,
+    });
     if (isOutcome(resolution)) return resolution;
     const account = resolution.account;
 
@@ -2368,13 +2568,21 @@ async function updateAccountTool(args: ToolArgs, ctx: ToolContext): Promise<Tool
 
 /** Удалить счёт без истории операций. */
 async function deleteAccountTool(args: ToolArgs, ctx: ToolContext): Promise<ToolOutcome> {
-  const accountName = requiredString(args, 'account_name');
-  if (!accountName) return fail('Укажите счёт для удаления: account_name.');
+  const idRes = parseOptionalPositiveId(args.account_id, 'account_id');
+  if (!idRes.ok) return idRes.outcome;
+  const accountName = stringArg(args, 'account_name');
+  if (idRes.value === undefined && !accountName) {
+    return fail('Укажите счёт для удаления: account_name или account_id.');
+  }
 
   const currency = stringArg(args, 'currency')?.toUpperCase();
 
   try {
-    const resolution = await resolveSingleAccountForManagement(ctx, accountName, currency);
+    const resolution = await resolveSingleAccountForManagement(ctx, {
+      accountId: idRes.value,
+      accountName,
+      currency,
+    });
     if (isOutcome(resolution)) return resolution;
     const account = resolution.account;
 
@@ -2397,7 +2605,7 @@ async function deleteAccountTool(args: ToolArgs, ctx: ToolContext): Promise<Tool
     const detail = errorText(error);
     if (detail.includes('has transactions')) {
       return fail(
-        `Счёт «${accountName}» нельзя удалить, потому что по нему есть история операций. Его можно скрыть через update_account (is_active=false).`,
+        `Счёт «${accountName ?? `#${String(idRes.value ?? '')}`}» нельзя удалить, потому что по нему есть история операций. Его можно скрыть через update_account (is_active=false).`,
       );
     }
     return fail(`Не удалось удалить счёт: ${detail}`);
@@ -2483,10 +2691,9 @@ async function listTransactionsTool(args: ToolArgs, ctx: ToolContext): Promise<T
 
 /** Удалить и откатить финансовую операцию по id или описанию. */
 async function deleteTransactionTool(args: ToolArgs, ctx: ToolContext): Promise<ToolOutcome> {
-  const txIdArg = intArg(args.transaction_id);
-  if (txIdArg === null || (txIdArg !== undefined && txIdArg <= 0)) {
-    return fail('transaction_id должен быть положительным целым числом.');
-  }
+  const txIdRes = parseOptionalPositiveId(args.transaction_id, 'transaction_id');
+  if (!txIdRes.ok) return txIdRes.outcome;
+  const txIdArg = txIdRes.value;
 
   const query = stringArg(args, 'query');
   if (txIdArg === undefined && !query) {
@@ -2498,13 +2705,25 @@ async function deleteTransactionTool(args: ToolArgs, ctx: ToolContext): Promise<
     if (targetId === undefined && query) {
       const recent = await listTransactions(ctx.userId, { limit: 50 });
       const needle = query.toLowerCase();
-      const matched = recent.find((tx) =>
+      const matches = recent.filter((tx) =>
         `${tx.description ?? ''} ${tx.rawText ?? ''}`.toLowerCase().includes(needle),
       );
-      if (!matched) {
+      if (matches.length === 0) {
         return fail(`Не нашёл недавнюю транзакцию по запросу «${query}».`);
       }
-      targetId = matched.id;
+      if (matches.length > 1) {
+        const list = matches
+          .slice(0, 10)
+          .map(
+            (tx) =>
+              `[#${tx.id}] ${transactionLabel(tx)} — ${formatCents(Math.abs(tx.amountCents))} ${tx.currency} (${tx.occurredAt.slice(0, 10)})`,
+          )
+          .join('; ');
+        return fail(
+          `Найдено несколько транзакций по запросу «${query}»: ${list}. Повторите вызов с точным transaction_id.`,
+        );
+      }
+      targetId = matches[0]!.id;
     }
 
     const removed = await deleteTransaction(ctx.userId, targetId!);
@@ -2647,10 +2866,11 @@ export const financeTools: Tool[] = [
     schema: {
       type: 'object',
       properties: {
-        category_name: { type: 'string', description: 'Категория расходов.' },
+        budget_id: { type: 'number', description: 'Точный ID бюджета из плана.' },
+        category_name: { type: 'string', description: 'Категория расходов (если без budget_id).' },
         month: { type: 'string', description: 'YYYY-MM (дефолт текущий).' },
       },
-      required: ['category_name'],
+      required: [],
     },
     run: deleteBudgetTool,
   },
@@ -2732,7 +2952,8 @@ export const financeTools: Tool[] = [
     schema: {
       type: 'object',
       properties: {
-        account_name: { type: 'string', description: 'Название счёта.' },
+        account_id: { type: 'number', description: 'Точный ID счёта из балансов.' },
+        account_name: { type: 'string', description: 'Название счёта (если без account_id).' },
         currency: { type: 'string', description: 'Валюта счёта.' },
         new_balance: { type: 'string', description: 'Новый баланс, напр. "350,00".' },
         confirm: {
@@ -2740,7 +2961,7 @@ export const financeTools: Tool[] = [
           description: 'true — только после «да», если обнуляет ненулевой баланс.',
         },
       },
-      required: ['account_name', 'new_balance'],
+      required: ['new_balance'],
     },
     run: setAccountBalanceTool,
   },
@@ -2796,7 +3017,8 @@ export const financeTools: Tool[] = [
     schema: {
       type: 'object',
       properties: {
-        account_name: { type: 'string', description: 'Название счёта.' },
+        account_id: { type: 'number', description: 'Точный ID счёта из балансов.' },
+        account_name: { type: 'string', description: 'Название счёта (если без account_id).' },
         currency: { type: 'string', description: 'Валюта счёта.' },
         delta: { type: 'string', description: 'Дельта, напр. "-25,00".' },
         confirm: {
@@ -2804,7 +3026,7 @@ export const financeTools: Tool[] = [
           description: 'true — только после «да», если обнуляет баланс.',
         },
       },
-      required: ['account_name', 'delta'],
+      required: ['delta'],
     },
     run: adjustAccountBalance,
   },
@@ -2815,8 +3037,10 @@ export const financeTools: Tool[] = [
     schema: {
       type: 'object',
       properties: {
-        liability_name: { type: 'string', description: 'Обязательство.' },
+        liability_id: { type: 'number', description: 'Точный ID обязательства из списка.' },
+        liability_name: { type: 'string', description: 'Обязательство (если без liability_id).' },
         amount: { type: 'string', description: 'Сумма (дефолт — месячный платёж).' },
+        account_id: { type: 'number', description: 'Точный ID счёта списания.' },
         account_name: { type: 'string', description: 'Счёт списания.' },
         deduct_from_account: {
           type: 'boolean',
@@ -2824,7 +3048,7 @@ export const financeTools: Tool[] = [
         },
         payment_date: { type: 'string', description: 'Дата YYYY-MM-DD.' },
       },
-      required: ['liability_name'],
+      required: [],
     },
     run: markLiabilityPaid,
   },
@@ -2835,10 +3059,12 @@ export const financeTools: Tool[] = [
     schema: {
       type: 'object',
       properties: {
-        liability_name: { type: 'string', description: 'Обязательство.' },
-        account_name: { type: 'string', description: 'Счёт.' },
+        liability_id: { type: 'number', description: 'Точный ID обязательства из списка.' },
+        liability_name: { type: 'string', description: 'Обязательство (если без liability_id).' },
+        account_id: { type: 'number', description: 'Точный ID счёта из балансов.' },
+        account_name: { type: 'string', description: 'Счёт (если без account_id).' },
       },
-      required: ['liability_name', 'account_name'],
+      required: [],
     },
     run: linkLiabilityAccount,
   },
@@ -2884,7 +3110,8 @@ export const financeTools: Tool[] = [
     schema: {
       type: 'object',
       properties: {
-        liability_name: { type: 'string', description: 'Текущее название.' },
+        liability_id: { type: 'number', description: 'Точный ID обязательства из списка.' },
+        liability_name: { type: 'string', description: 'Текущее название (если без liability_id).' },
         new_name: { type: 'string', description: 'Новое название.' },
         amount: { type: 'string', description: 'Общая сумма.' },
         monthly_payment: { type: 'string', description: 'Месячный платёж.' },
@@ -2897,7 +3124,7 @@ export const financeTools: Tool[] = [
         notes: { type: 'string', description: 'Комментарий.' },
         is_active: { type: 'boolean', description: 'true — активно, false — закрыто/пауза.' },
       },
-      required: ['liability_name'],
+      required: [],
     },
     run: updateLiabilityTool,
   },
@@ -2908,9 +3135,10 @@ export const financeTools: Tool[] = [
     schema: {
       type: 'object',
       properties: {
-        liability_name: { type: 'string', description: 'Название.' },
+        liability_id: { type: 'number', description: 'Точный ID обязательства из списка.' },
+        liability_name: { type: 'string', description: 'Название (если без liability_id).' },
       },
-      required: ['liability_name'],
+      required: [],
     },
     run: deleteLiabilityTool,
   },
@@ -2941,13 +3169,14 @@ export const financeTools: Tool[] = [
     schema: {
       type: 'object',
       properties: {
-        account_name: { type: 'string', description: 'Текущее название.' },
+        account_id: { type: 'number', description: 'Точный ID счёта из балансов.' },
+        account_name: { type: 'string', description: 'Текущее название (если без account_id).' },
         currency: { type: 'string', description: 'Валюта субсчёта.' },
         new_name: { type: 'string', description: 'Новое название.' },
         envelope: { type: 'string', description: 'spendable или reserved.' },
         is_active: { type: 'boolean', description: 'true — активен, false — скрыт.' },
       },
-      required: ['account_name'],
+      required: [],
     },
     run: updateAccountTool,
   },
@@ -2958,10 +3187,11 @@ export const financeTools: Tool[] = [
     schema: {
       type: 'object',
       properties: {
-        account_name: { type: 'string', description: 'Название счёта.' },
+        account_id: { type: 'number', description: 'Точный ID счёта из балансов.' },
+        account_name: { type: 'string', description: 'Название счёта (если без account_id).' },
         currency: { type: 'string', description: 'Валюта субсчёта.' },
       },
-      required: ['account_name'],
+      required: [],
     },
     run: deleteAccountTool,
   },

@@ -1,4 +1,5 @@
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
@@ -16,7 +17,7 @@ import {
   setConfigOverrides,
 } from '../src/lib/config';
 import { collectTargetFiles, normalizeAntiSplit, scanContent } from '../scripts/check-leaks.mjs';
-import { inspectSecretsSnapshot } from '../scripts/verify-deploy.mjs';
+import { inspectSecretsSnapshot, readRevisionFromState } from '../scripts/verify-deploy.mjs';
 
 afterEach(() => {
   resetConfigCache();
@@ -243,5 +244,24 @@ describe('verify-deploy: проверка снимка secrets.js', () => {
     expect(strictPass.ok).toBe(true);
     expect(strictPass.passed.join('\n')).not.toContain(secretSentinel);
     expect(strictPass.passed.join('\n')).not.toContain(masterSentinel);
+  });
+});
+
+describe('verify-deploy: readRevisionFromState', () => {
+  it('возвращает null при отсутствии файла или битом JSON и ревизию из валидного state.json', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'tokio-state-test-'));
+    try {
+      expect(readRevisionFromState(join(dir, 'missing.json'))).toBeNull();
+
+      const invalidPath = join(dir, 'invalid.json');
+      writeFileSync(invalidPath, '{not-json', 'utf8');
+      expect(readRevisionFromState(invalidPath)).toBeNull();
+
+      const validPath = join(dir, 'state.json');
+      writeFileSync(validPath, JSON.stringify({ last_known_revision: 42 }), 'utf8');
+      expect(readRevisionFromState(validPath)).toBe(42);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

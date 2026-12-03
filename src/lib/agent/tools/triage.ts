@@ -209,7 +209,7 @@ function formatLine(
   const nudge = overdue && isStale(task, now, staleAfterDays)
     ? `\n   ⚡️ Двухминутный шаг: ${task.title.trim()}`
     : '';
-  return `${index}. [${label(task, names)}] ${task.title}${dueLabel}${notes}${nudge}`;
+  return `${index}. [${label(task, names)}] ${task.title}${dueLabel} [#${task.id}]${notes}${nudge}`;
 }
 
 function toData(task: TaskRow): Record<string, unknown> {

@@ -22,6 +22,7 @@ import { readTurnTrace } from '../../src/lib/dal/misc';
 import { TOOL_RESULT_KEY } from '../../src/lib/agent/sanitize';
 import type { Tool } from '../../src/lib/agent/registry';
 import { runAgent, type AgentChatFn } from '../../src/lib/agent/engine';
+import { agentTools } from '../../src/lib/agent/tools/index';
 
 const USER = 707070;
 const NOW = new Date('2026-11-23T04:50:00Z');
@@ -104,5 +105,56 @@ describe('дедлайн на нативном цикле', () => {
 
     const { trace } = await readTurnTrace(USER);
     expect(trace?.deadlineCause).toBe('tools-skipped');
+  });
+
+  it('deadlineReply при recovery: "trash" не содержит view_trash и сырых имён тулз', async () => {
+    const started = NOW.getTime();
+    let elapsed = 0;
+
+    const trashTool: Tool = {
+      name: 'remove_note_stub',
+      effect: { kind: 'destroy', recovery: 'trash' },
+      description: 'Удалить в корзину',
+      schema: { type: 'object', properties: {} },
+      run: () => {
+        elapsed = 23_000;
+        return 'Заметка перемещена в корзину';
+      },
+    };
+    const nextTool: Tool = {
+      name: 'follow_up_stub',
+      effect: { kind: 'create' },
+      description: 'Второе действие',
+      schema: { type: 'object', properties: {} },
+      run: () => 'ok',
+    };
+
+    const chatFn: AgentChatFn = async () => ({
+      content: '',
+      toolCalls: [
+        { id: 'call_1', name: 'remove_note_stub', args: {} },
+        { id: 'call_2', name: 'follow_up_stub', args: {} },
+      ],
+      model: 'gemini-4-hydrogen',
+    });
+
+    const toolNamesPattern = new RegExp(`\\b(${agentTools.map((t) => t.name).join('|')})\\b`);
+
+    for (const locale of ['ru', 'en', 'sr', 'ja'] as const) {
+      elapsed = 0;
+      const result = await runAgent({
+        userId: USER,
+        text: 'удали и сделай ещё',
+        tools: [trashTool, nextTool],
+        profile: { ...PROFILE, locale },
+        chatFn,
+        now: NOW,
+        clock: () => started + elapsed,
+        store: null,
+      });
+
+      expect(result.reply).not.toContain('view_trash');
+      expect(result.reply).not.toMatch(toolNamesPattern);
+    }
   });
 });

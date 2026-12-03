@@ -39,6 +39,7 @@ import {
   MAX_TOOL_CALLS_PER_RUN,
   READ_ONLY_TOOL_NAMES,
   batchTrashConfirmationPrompt,
+  confirmationPrompt,
   isRecoverableHistoryError,
   joinContinuation,
   loadAgentProfile,
@@ -1099,7 +1100,8 @@ describe('runAgent: нативный function calling', () => {
     });
 
     expect(result.stopReason).toBe('confirm');
-    expect(result.reply).toContain('Подтвердите действие: delete_task');
+    expect(result.reply).toContain('Подтвердите действие: удаление задачи');
+    expect(result.reply).not.toContain('delete_task');
     // `get_fin_balances` после `delete_task` не должен выполняться.
     expect(events).toEqual(['list_tasks', 'add_task:купить кофе', 'search_notes']);
     expect(result.steps).toHaveLength(4);
@@ -1153,7 +1155,8 @@ describe('runAgent: подтверждение деструктивных дей
     });
 
     expect(result.stopReason).toBe('confirm');
-    expect(result.reply).toContain('Подтвердите действие: delete_task');
+    expect(result.reply).toContain('Подтвердите действие: удаление задачи');
+    expect(result.reply).not.toContain('delete_task');
     expect(result.reply).toContain('ничего не изменено');
     expect(calls()).toBe(0);
     expect(result.steps[0]).toMatchObject({ ok: false });
@@ -1800,7 +1803,8 @@ describe('runAgent: подтверждение через реальный ре�
     });
 
     expect(result.stopReason).toBe('confirm');
-    expect(result.reply).toContain('Подтвердите действие: delete_liability');
+    expect(result.reply).toContain('Подтвердите действие: удаление обязательства: ТЕСТ-ГЕЙТ');
+    expect(result.reply).not.toContain('delete_liability');
     expect(countRows('liabilities')).toBe(1);
   });
 
@@ -2191,7 +2195,8 @@ describe('runAgent: массовое удаление в корзину треб
     ]);
     expect(result.reply).toContain('Предыдущее удаление уже выполнено');
     expect(result.reply).not.toContain('Пока ничего не удалено');
-    expect(result.reply).toContain('delete_task(Оплатить интернет)');
+    expect(result.reply).toContain('удаление задачи: Оплатить интернет');
+    expect(result.reply).not.toContain('delete_task');
   });
 
   it('текстовый ReAct fallback с confirm: true на 2-м последовательном delete_task тоже блокируется', async () => {
@@ -2300,14 +2305,26 @@ describe('runAgent: массовое удаление в корзину треб
     );
     expect(batchPrompt).not.toContain('#null');
     expect(batchPrompt).not.toContain('(#)');
-    expect(batchPrompt).toContain('delete_task(#42)');
-    expect(batchPrompt).toContain(`delete_note(${'а'.repeat(77)}...)`);
+    expect(batchPrompt).toContain('удаление задачи: #42');
+    expect(batchPrompt).toContain(`удаление заметки: ${'а'.repeat(77)}...`);
+    expect(batchPrompt).not.toContain('delete_task');
+    expect(batchPrompt).not.toContain('delete_note');
 
     const nextPrompt = nextTrashConfirmationPrompt(
       [{ name: 'delete_task', args: { query: 'Оплатить интернет' } }],
       'en',
     );
-    expect(nextPrompt).toContain('delete_task(Оплатить интернет)');
+    expect(nextPrompt).toContain('delete task: Оплатить интернет');
+    expect(nextPrompt).not.toContain('delete_task');
     expect(nextPrompt).toContain('The previous deletion has already been done');
+  });
+
+  it('confirmationPrompt не выводит [object Object] при объектном target в manage_*', () => {
+    const prompt = confirmationPrompt(
+      'manage_skills',
+      { action: 'install', skill_id: { nested: true } },
+      'ru',
+    );
+    expect(prompt).not.toContain('[object Object]');
   });
 });

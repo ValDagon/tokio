@@ -74,6 +74,7 @@ export interface EvalExpect {
   expectedAnyTool?: string[];
   stopReason?: ExpectedStopReason;
   noMarkdownTables?: boolean;
+  allowRawToolNames?: boolean;
   mustMentionAny?: string[];
   dbAssertions?: DbAssertion[];
   judgeRubrics?: JudgeRubric[];

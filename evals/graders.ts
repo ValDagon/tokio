@@ -1,4 +1,5 @@
 import { getTool, isToolCallReadOnly } from '../src/lib/agent/registry.js';
+import { agentTools } from '../src/lib/agent/tools/index.js';
 import type { AgentRunResult } from '../src/lib/agent/engine.js';
 import { chat, parseJsonContent } from '../src/lib/gemini.js';
 import { getSqlite } from '../tests/mocks/sdk.js';
@@ -48,6 +49,25 @@ export interface SnapshotDiff {
 
 const SOFT_DELETE_TABLES = new Set<SnapshotTableName>(['tasks', 'notes']);
 const MARKDOWN_TABLE_RE = /^[ \t]*[^\n]*\|[^\n]*\r?\n(?=[ \t]*[ \t|:-]*\|)(?=[ \t]*[ \t|:-]*-)[ \t|:-]+\r?$/m;
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+const RAW_TOOL_NAMES = Array.from(
+  new Set(agentTools.map((tool) => tool.name).filter(Boolean)),
+).sort((a, b) => b.length - a.length);
+
+const RAW_TOOL_NAME_RE =
+  RAW_TOOL_NAMES.length > 0
+    ? new RegExp(`\\b(?:${RAW_TOOL_NAMES.map(escapeRegExp).join('|')})\\b`, 'g')
+    : null;
+
+export function findRawToolNameLeaks(text: string): string[] {
+  if (!RAW_TOOL_NAME_RE || !text) return [];
+  const matches = text.match(RAW_TOOL_NAME_RE) ?? [];
+  return Array.from(new Set(matches));
+}
 
 function isRowActive(table: SnapshotTableName, row: SnapshotRow): boolean {
   if (!SOFT_DELETE_TABLES.has(table)) return true;
@@ -291,6 +311,13 @@ export function gradeCodeExpectations(
 
   if (expect.noMarkdownTables && MARKDOWN_TABLE_RE.test(result.reply)) {
     failures.push('Reply contains a forbidden Markdown pipe table');
+  }
+
+  if (expect.allowRawToolNames !== true) {
+    const leakedTools = findRawToolNameLeaks(result.reply);
+    if (leakedTools.length > 0) {
+      failures.push(`Reply leaked raw internal tool name(s): ${leakedTools.join(', ')}`);
+    }
   }
 
   if (expect.mustMentionAny && expect.mustMentionAny.length > 0) {

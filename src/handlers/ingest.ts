@@ -90,10 +90,12 @@ import {
 import {
   analyzeImageContent,
   buildVisionMeta,
+  formatVisionAgentContext,
   formatVisionInboxText,
   type VisionBalance,
   type VisionInvoice,
   type VisionResult,
+  type VisionTask,
 } from '../lib/vision.js';
 import { escapeAmpLtGt, safeAnswer, safeEdit, signalChatAction } from './formatting.js';
 import { startTurnProgress } from './progress.js';
@@ -330,6 +332,7 @@ async function tryAgentAutonomousStep(
   replyContext?: string,
   talkMode = false,
   startedAtMs?: number,
+  accessSourceText?: string,
 ): Promise<boolean> {
   const spend = await checkSpendLimit(userId);
   if (!spend.allowed) {
@@ -355,7 +358,9 @@ async function tryAgentAutonomousStep(
   // «Привет», «спасибо», «как дела» — ход без права записи: данные владельца не
   // меняются, даже если модель выберет write-инструмент. Точка одна на текст,
   // голос и подпись фото, потому что все три идут через эту функцию.
-  const toolAccess = talkMode ? 'read-only' : agentAccessFor(agentQuery, replyContext);
+  const toolAccess = talkMode
+    ? 'read-only'
+    : agentAccessFor(accessSourceText ?? agentQuery, replyContext);
 
   // Живая индикация: «печатает…» сразу, строка прогресса — только на медленном
   // ходе. Вся индикация внутри себя глушит сбои Bot API (handlers/progress.ts).
@@ -876,6 +881,7 @@ export async function handleVoiceMessage(
   voice: { file_id: string; duration?: number },
   messageId?: number,
   replyContext?: string,
+  forwarded = false,
 ): Promise<void> {
   await runVoicePipeline({
     userId,
@@ -883,6 +889,7 @@ export async function handleVoiceMessage(
     fileId: voice.file_id,
     durationSec: voice.duration,
     messageId,
+    forwarded,
     ...(replyContext ? { replyContext } : {}),
   });
 }
@@ -1122,6 +1129,8 @@ interface VoicePipelineParams {
   fileId: string;
   durationSec?: number;
   messageId?: number;
+  /** Пересланное голосовое не должно запускать автономные write-действия. */
+  forwarded?: boolean;
   /** Контекст сообщения, на которое отвечает пользователь (`quote` / `reply_to_message`). */
   replyContext?: string;
   /** Повтор: заглушка, которую надо обновить, а после успеха — убрать в корзину. */
@@ -1137,7 +1146,16 @@ interface VoicePipelineParams {
  */
 async function runVoicePipeline(params: VoicePipelineParams): Promise<void> {
   const pipelineStartedAt = Date.now();
-  const { userId, chatId, fileId, durationSec, messageId, replyContext, recoveryNote } = params;
+  const {
+    userId,
+    chatId,
+    fileId,
+    durationSec,
+    messageId,
+    forwarded = false,
+    replyContext,
+    recoveryNote,
+  } = params;
 
   const fail = async (
     reason: VoiceFailureReason,
@@ -1221,7 +1239,7 @@ async function runVoicePipeline(params: VoicePipelineParams): Promise<void> {
     userId,
     chatId,
     text,
-    forwarded: false,
+    forwarded,
     messageId,
     prefixQuote,
     ...(replyContext ? { replyContext } : {}),
@@ -2903,8 +2921,23 @@ interface PhotoPipelineParams {
   recoveryNote?: PhotoRecoveryNoteRef | null;
 }
 
+const SIMPLE_FINANCE_KEYWORD_RE =
+  /^(?:баланс|чек|сч[её]т|выписка|balance|receipt|invoice|bill)(?:\s+(?:баланс|чек|сч[её]т|выписка|balance|receipt|invoice|bill))?$/iu;
+
+function isSimpleFinanceKeyword(caption: string): boolean {
+  const normalized = caption.trim().toLowerCase().replace(/[!.,?:;]+$/gu, '').trim();
+  return normalized.length > 0 && SIMPLE_FINANCE_KEYWORD_RE.test(normalized);
+}
+
+function visionTaskDueIso(task: VisionTask): string | null {
+  if (!task.dueDate) return null;
+  const time = task.dueTime ?? '09:00';
+  const iso = `${task.dueDate}T${time}:00.000Z`;
+  return Number.isFinite(Date.parse(iso)) ? iso : null;
+}
+
 /**
- * Единый путь фото: подпись → скачать → распознать → провести или сохранить.
+ * Единый путь фото: подпись (финансы) → скачать → распознать → агент с Vision-контекстом → провести или сохранить.
  *
  * Отказ не выходит из функции молча: заметка с `file_id` и подписью остаётся
  * в инбоксе, а в чат уходит причина и кнопка `retry_photo:<noteId>`. Таймера
@@ -2916,10 +2949,20 @@ interface PhotoPipelineParams {
  * повторяются автоматически»).
  */
 async function runPhotoPipeline(params: PhotoPipelineParams): Promise<void> {
+  const pipelineStartedAt = Date.now();
   const { userId, chatId, fileId, messageId, forwarded = false, replyContext, recoveryNote } = params;
   const cleanCaption = (params.caption || '').trim();
   const replay = recoveryNote != null;
   const sourceType: NoteSourceType = params.sourceType ?? 'photo';
+  const finalizeRecovery = async (): Promise<void> => {
+    if (!recoveryNote) return;
+    await markFailureRecovered(userId, {
+      stage: 'ingest',
+      media: 'photo',
+      reason: recoveryNote.meta.reason === 'download' ? 'download_failed' : 'vision_failed',
+    });
+    await deleteNote(userId, recoveryNote.id);
+  };
   /**
    * Момент, к которому относится снимок, когда на экране не напечатано времени:
    * у пересланного сообщения — исходная дата, иначе момент отправки. Без него
@@ -2942,9 +2985,9 @@ async function runPhotoPipeline(params: PhotoPipelineParams): Promise<void> {
   let captionWriteFailure: Record<string, unknown> | undefined;
   let captionNotice = '';
 
-  // 1. Если есть подпись — единая проверка финансового fast-path и агентного шага.
-  //    На повторе этот шаг пропускается целиком: см. комментарий выше.
-  if (!replay && cleanCaption) {
+  // 1. Если есть прямая подпись (не пересылка) — быстрая проверка финансового fast-path.
+  //    На повторе и при пересылке этот шаг пропускается: деньги из подписи не проводятся.
+  if (!replay && cleanCaption && !forwarded) {
     const [captionPrefs, captionUser] = await Promise.all([
       loadUserPrefs(userId).catch((): UserPrefs => ({})),
       getUser(userId),
@@ -2997,31 +3040,6 @@ async function runPhotoPipeline(params: PhotoPipelineParams): Promise<void> {
           error: truncate(reason, 200),
           at: nowIso(),
         };
-      }
-    }
-
-    // T0b: любая подпись (как и любой свободный текст) доходит до агента.
-    // Ворота — только пересылка и неизвестный результат финансовой попытки:
-    // агент тоже умеет двигать деньги, поэтому после неё он не запускается.
-    // Инбокс и vision остаются fallback'ом ниже.
-    if (!forwarded && !captionWriteFailure) {
-      try {
-        const handled = await tryAgentAutonomousStep(
-          userId,
-          chatId,
-          cleanCaption,
-          undefined,
-          replyContext,
-        );
-        if (handled) return;
-      } catch (err) {
-        console.warn('handlePhotoMessage agent step error:', err);
-        await recordFailure(userId, {
-          stage: 'agent',
-          media: 'photo',
-          reason: 'unhandled',
-          detail: errorDetail(err),
-        });
       }
     }
   }
@@ -3145,6 +3163,49 @@ async function runPhotoPipeline(params: PhotoPipelineParams): Promise<void> {
       },
     );
     return;
+  }
+
+  // 2.5. Агентный шаг с полным контекстом Vision + подписью (если подпись не является
+  //      короткой финансовой меткой к чеку/балансу/счёту).
+  const isFinancialVision = Boolean(
+    result.balanceRejected ||
+      result.balance.length > 0 ||
+      result.invoice ||
+      (result.type === 'receipt' && result.receipt),
+  );
+  let agentStepAttempted = false;
+  if (
+    !replay &&
+    cleanCaption &&
+    !forwarded &&
+    !captionWriteFailure &&
+    (!isFinancialVision || !isSimpleFinanceKeyword(cleanCaption))
+  ) {
+    agentStepAttempted = true;
+    try {
+      const handled = await tryAgentAutonomousStep(
+        userId,
+        chatId,
+        formatVisionAgentContext(result, cleanCaption),
+        undefined,
+        replyContext,
+        false,
+        pipelineStartedAt,
+        cleanCaption,
+      );
+      if (handled) {
+        await finalizeRecovery();
+        return;
+      }
+    } catch (err) {
+      console.warn('handlePhotoMessage agent step error:', err);
+      await recordFailure(userId, {
+        stage: 'agent',
+        media: 'photo',
+        reason: 'unhandled',
+        detail: errorDetail(err),
+      });
+    }
   }
 
   // 3. Остатки на счетах: это состояние счёта, а не операция и не заметка.
@@ -3430,6 +3491,86 @@ async function runPhotoPipeline(params: PhotoPipelineParams): Promise<void> {
         }
       }
     }
+  }
+
+  // 5.5. Список задач / напоминание на изображении: сначала агент (если не пересылка),
+  //      затем детерминированное создание задач без провала в raw-заметки.
+  if (result.type === 'tasks' || result.tasks.length > 0) {
+    if (!replay && !forwarded && !captionWriteFailure && !agentStepAttempted) {
+      try {
+        const taskPrompt = formatVisionAgentContext(
+          result,
+          cleanCaption ||
+            'Пользователь прислал скриншот с задачей/напоминанием. Создай задачу с названием, сроком/напоминанием и заметкой.',
+        );
+        const handled = await tryAgentAutonomousStep(
+          userId,
+          chatId,
+          taskPrompt,
+          undefined,
+          replyContext,
+          false,
+          pipelineStartedAt,
+        );
+        if (handled) {
+          await finalizeRecovery();
+          return;
+        }
+      } catch (err) {
+        console.warn('handlePhotoMessage tasks agent step error:', err);
+        await recordFailure(userId, {
+          stage: 'agent',
+          media: 'photo',
+          reason: 'unhandled',
+          detail: errorDetail(err),
+        });
+      }
+    }
+
+    const entries: VisionTask[] =
+      result.tasks.length > 0
+        ? result.tasks
+        : [
+            {
+              title: truncate(result.summary || result.textContent || 'Задача со скриншота', 160),
+              category: null,
+              notes: result.textContent && result.textContent !== result.summary ? result.textContent : null,
+            },
+          ];
+
+    const createdTasks = [];
+    for (const item of entries) {
+      const dueAt = visionTaskDueIso(item);
+      const task = await createTask(userId, {
+        title: item.title,
+        notes: item.notes,
+        status: 'todo',
+        itemType: 'task',
+        dueAt,
+        ...(dueAt && item.dueTime ? { remindAt: dueAt } : {}),
+        sourceText: cleanCaption || result.summary || result.textContent || null,
+      });
+      createdTasks.push(task);
+    }
+
+    const taskLines = createdTasks.map((task) => {
+      const duePart = task.dueAt ? ` (${task.dueAt.slice(0, 10)})` : '';
+      return `• <b>${escapeAmpLtGt(task.title)}</b>${duePart}`;
+    });
+    const header =
+      createdTasks.length === 1
+        ? '🎯 <b>Задача со скриншота создана:</b>'
+        : `🎯 <b>Созданы задачи со скриншота (${createdTasks.length}):</b>`;
+
+    await safeAnswer(chatId, `${captionNotice}${header}\n${taskLines.join('\n')}`, {
+      replyMarkup: buildUndoWithAppKeyboard(
+        `undo_task:${createdTasks[0]!.id}`,
+        createdTasks.length === 1 ? `task_${createdTasks[0]!.id}` : 'tasks',
+      ),
+      isHtml: true,
+    });
+    await finalizeRecovery();
+    return;
   }
 
   // 6. Общий случай: сохранение распознанного изображения в инбокс заметок.

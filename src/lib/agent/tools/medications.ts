@@ -28,6 +28,7 @@ import {
 } from '../../dal/medications';
 import { dateKey } from '../../utils';
 import type { Tool, ToolArgs, ToolContext, ToolOutcome } from '../registry';
+import { parseOptionalPositiveId } from './tasks';
 
 // ---------------------------------------------------------------------------
 // Хелперы
@@ -107,12 +108,23 @@ async function findMedicationsByName(
   return all.filter((medication) => medication.name.toLowerCase().includes(needle));
 }
 
+function parseOptionalMedicationId(
+  raw: unknown,
+): { ok: true; value?: number } | { ok: false; outcome: ToolOutcome } {
+  return parseOptionalPositiveId(raw, 'medication_id');
+}
+
 /** Единственное совпадение или готовый `ok:false`. */
 function pickOne(matches: readonly MedicationRow[], query: string): MedicationRow | ToolOutcome {
   if (matches.length === 0) return fail(`Лекарство «${query}» не найдено.`);
   if (matches.length > 1) {
-    const names = matches.map((medication) => medication.name).join(', ');
-    return fail(`Найдено несколько: ${names}. Уточните имя.`);
+    const names = matches
+      .map(
+        (medication) =>
+          `[#${medication.id}] ${medication.name}${medication.dosage ? ` (${medication.dosage})` : ''}`,
+      )
+      .join(', ');
+    return fail(`Найдено несколько: ${names}. Уточните medication_id или точное имя.`);
   }
   return matches[0];
 }
@@ -219,8 +231,10 @@ async function addMedication(args: ToolArgs, ctx: ToolContext): Promise<ToolOutc
  * остатка упаковки (если остаток отслеживается).
  */
 async function logMedicationTaken(args: ToolArgs, ctx: ToolContext): Promise<ToolOutcome> {
+  const idRes = parseOptionalMedicationId(args.medication_id);
+  if (!idRes.ok) return idRes.outcome;
   const query = asText(args.medication_name);
-  if (!query) return fail('Укажите название лекарства (medication_name).');
+  if (idRes.value === undefined && !query) return fail('Укажите название лекарства (medication_name).');
 
   const rawStatus = args.status === undefined || args.status === null ? 'taken' : asText(args.status);
   const status = rawStatus?.toLowerCase();
@@ -229,7 +243,14 @@ async function logMedicationTaken(args: ToolArgs, ctx: ToolContext): Promise<Too
   }
 
   try {
-    const found = pickOne(await findMedicationsByName(ctx, query), query);
+    let found: MedicationRow | ToolOutcome;
+    if (idRes.value !== undefined) {
+      const all = await listMedications(ctx.userId, { includeInactive: false });
+      const byId = all.find((medication) => medication.id === idRes.value);
+      found = byId ?? fail(`Лекарство с ID #${idRes.value} не найдено.`);
+    } else {
+      found = pickOne(await findMedicationsByName(ctx, query!), query!);
+    }
     if (isOutcome(found)) return found;
 
     const time = asText(args.scheduled_time) ?? found.times[0] ?? FALLBACK_TIME;
@@ -239,7 +260,7 @@ async function logMedicationTaken(args: ToolArgs, ctx: ToolContext): Promise<Too
       status === 'taken'
         ? await takeMedication(ctx.userId, found.id, time, day)
         : await skipMedication(ctx.userId, found.id, time, day);
-    if (!action) return fail(`Лекарство «${query}» не найдено.`);
+    if (!action) return fail(`Лекарство «${query ?? `#${found.id}`}» не найдено.`);
 
     const name = action.medication.name;
     const content =
@@ -292,7 +313,7 @@ async function getMedicationsToday(_args: ToolArgs, ctx: ToolContext): Promise<T
       const icon = DOSE_ICONS[dose.status] ?? '⏳';
       const dosage = dose.medication.dosage ? ` ${dose.medication.dosage}` : '';
       lines.push(
-        `${icon} ${dose.medication.name}${dosage} — ${dose.scheduledTime}${stockTag(dose.medication)}`,
+        `${icon} ${dose.medication.name}${dosage} — ${dose.scheduledTime}${stockTag(dose.medication)} [#${dose.medication.id}]`,
       );
     }
 
@@ -326,16 +347,24 @@ async function getMedicationsToday(_args: ToolArgs, ctx: ToolContext): Promise<T
  * остаток (точно или пополнением) и статус активности.
  */
 async function updateMedicationTool(args: ToolArgs, ctx: ToolContext): Promise<ToolOutcome> {
+  const idRes = parseOptionalMedicationId(args.medication_id);
+  if (!idRes.ok) return idRes.outcome;
   const query = asText(args.name);
-  if (!query) return fail('Укажите название лекарства (name).');
+  if (idRes.value === undefined && !query) return fail('Укажите название лекарства (name).');
 
   try {
-    // Пауза не мешает правке: ищем и неактивные, приоритет — активному
-    // (паритет с upstream `ORDER BY is_active DESC, updated_at DESC`).
-    const matches = await findMedicationsByName(ctx, query, { includeInactive: true });
-    const activeFirst = [...matches].sort((a, b) => Number(b.isActive) - Number(a.isActive));
-    const medication = activeFirst[0];
-    if (!medication) return fail(`Лекарство «${query}» не найдено.`);
+    // Пауза не мешает правке: ищем и неактивные, но при нескольких совпадениях без ID
+    // не угадываем — падаем fail-closed со списком кандидатов [#id].
+    let medication: MedicationRow | ToolOutcome;
+    if (idRes.value !== undefined) {
+      const all = await listMedications(ctx.userId, { includeInactive: true });
+      const byId = all.find((item) => item.id === idRes.value);
+      medication = byId ?? fail(`Лекарство с ID #${idRes.value} не найдено.`);
+    } else {
+      const matches = await findMedicationsByName(ctx, query!, { includeInactive: true });
+      medication = pickOne(matches, query!);
+    }
+    if (isOutcome(medication)) return medication;
 
     const patch: UpdateMedicationInput = {};
     const changes: string[] = [];
@@ -409,7 +438,7 @@ async function updateMedicationTool(args: ToolArgs, ctx: ToolContext): Promise<T
     }
 
     const updated = await updateMedication(ctx.userId, medication.id, patch);
-    if (!updated) return fail(`Лекарство «${query}» не найдено.`);
+    if (!updated) return fail(`Лекарство «${query ?? `#${medication.id}`}» не найдено.`);
 
     return {
       ok: true,
@@ -439,22 +468,30 @@ async function updateMedicationTool(args: ToolArgs, ctx: ToolContext): Promise<T
  * Удаляет лекарство из аптечки. История приёмов остаётся как данные.
  */
 async function deleteMedicationTool(args: ToolArgs, ctx: ToolContext): Promise<ToolOutcome> {
+  const idRes = parseOptionalMedicationId(args.medication_id);
+  if (!idRes.ok) return idRes.outcome;
   const query = asText(args.name);
-  if (!query) return fail('Укажите название лекарства (name).');
+  if (idRes.value === undefined && !query) return fail('Укажите название лекарства (name).');
 
   try {
-    // Активные ищем первыми; если такого нет — даём удалить и лекарство на паузе
-    // (upstream вообще не фильтрует по активности).
-    let matches = await findMedicationsByName(ctx, query);
-    if (matches.length === 0) {
-      matches = await findMedicationsByName(ctx, query, { includeInactive: true });
+    let found: MedicationRow | ToolOutcome;
+    if (idRes.value !== undefined) {
+      const all = await listMedications(ctx.userId, { includeInactive: true });
+      const byId = all.find((item) => item.id === idRes.value);
+      found = byId ?? fail(`Лекарство с ID #${idRes.value} не найдено.`);
+    } else {
+      // Активные ищем первыми; если такого нет — даём удалить и лекарство на паузе
+      // (upstream вообще не фильтрует по активности).
+      let matches = await findMedicationsByName(ctx, query!);
+      if (matches.length === 0) {
+        matches = await findMedicationsByName(ctx, query!, { includeInactive: true });
+      }
+      found = pickOne(matches, query!);
     }
-
-    const found = pickOne(matches, query);
     if (isOutcome(found)) return found;
 
     const deleted = await deleteMedication(ctx.userId, found.id);
-    if (!deleted) return fail(`Лекарство «${query}» не найдено.`);
+    if (!deleted) return fail(`Лекарство «${query ?? `#${found.id}`}» не найдено.`);
 
     return {
       ok: true,
@@ -511,9 +548,13 @@ export const medicationTools: Tool[] = [
     schema: {
       type: 'object',
       properties: {
+        medication_id: {
+          type: 'number',
+          description: 'Точный ID препарата из расписания.',
+        },
         medication_name: {
           type: 'string',
-          description: 'Название или фрагмент.',
+          description: 'Название или фрагмент (если без medication_id).',
         },
         status: {
           type: 'string',
@@ -525,7 +566,7 @@ export const medicationTools: Tool[] = [
           description: 'Время "HH:MM" (дефолт — первое).',
         },
       },
-      required: ['medication_name'],
+      required: [],
     },
     run: logMedicationTaken,
   },
@@ -544,7 +585,8 @@ export const medicationTools: Tool[] = [
     schema: {
       type: 'object',
       properties: {
-        name: { type: 'string', description: 'Название или фрагмент.' },
+        medication_id: { type: 'number', description: 'Точный ID препарата из расписания.' },
+        name: { type: 'string', description: 'Название или фрагмент (если без medication_id).' },
         dosage: { type: 'string', description: 'Дозировка.' },
         times: {
           type: 'array',
@@ -568,7 +610,7 @@ export const medicationTools: Tool[] = [
         },
         is_active: { type: 'boolean', description: 'true — активно, false — пауза.' },
       },
-      required: ['name'],
+      required: [],
     },
     run: updateMedicationTool,
   },
@@ -579,9 +621,10 @@ export const medicationTools: Tool[] = [
     schema: {
       type: 'object',
       properties: {
-        name: { type: 'string', description: 'Название или фрагмент.' },
+        medication_id: { type: 'number', description: 'Точный ID препарата из расписания.' },
+        name: { type: 'string', description: 'Название или фрагмент (если без medication_id).' },
       },
-      required: ['name'],
+      required: [],
     },
     run: deleteMedicationTool,
   },

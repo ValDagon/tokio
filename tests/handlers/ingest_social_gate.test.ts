@@ -34,6 +34,7 @@ import { resetConfigCache } from '../../src/lib/config';
 import { ensureAccounts } from '../../src/lib/dal/finances';
 import { createNote, listNotes } from '../../src/lib/dal/notes';
 import * as sttModule from '../../src/lib/stt';
+import * as visionModule from '../../src/lib/vision';
 import { ensureUser } from '../../src/lib/dal/users';
 import {
   agentAccessFor,
@@ -180,6 +181,23 @@ describe('входное сообщение: гейт стоит на всех �
   });
 
   it('подпись фото «привет» уходит в агента с read-only', async () => {
+    (api as { getFileContent?: unknown }).getFileContent = vi
+      .fn()
+      .mockResolvedValue(new Uint8Array([1, 2, 3]));
+    vi.spyOn(visionModule, 'analyzeImageContent').mockResolvedValue({
+      type: 'general',
+      summary: 'Случайное фото',
+      textContent: '',
+      receipt: null,
+      invoice: null,
+      balance: [],
+      tasks: [],
+      isFallback: false,
+      errors: [],
+      model: 'gemini-2.5-flash',
+      usage: null,
+    });
+
     await handlePhotoMessage(USER, CHAT, PHOTO, 'привет');
 
     expect(runAgentMock).toHaveBeenCalledTimes(1);

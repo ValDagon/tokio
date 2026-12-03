@@ -422,14 +422,158 @@ export function confirmationObservation(name: string): string {
  * должен получать русский вопрос. Аргументы печатаются как есть, кроме самого
  * `confirm`, — по ним видно, что именно будет удалено.
  */
+const TOOL_LABELS: Readonly<Record<string, Record<LocaleCode, string>>> = {
+  delete_task: { ru: 'удаление задачи', en: 'delete task', sr: 'brisanje zadatka', ja: 'タスクの削除' },
+  delete_note: { ru: 'удаление заметки', en: 'delete note', sr: 'brisanje beleške', ja: 'メモの削除' },
+  delete_liability: {
+    ru: 'удаление обязательства',
+    en: 'delete liability',
+    sr: 'brisanje obaveze',
+    ja: '支払いの削除',
+  },
+  delete_account: { ru: 'удаление счёта', en: 'delete account', sr: 'brisanje računa', ja: '口座の削除' },
+  delete_medication: {
+    ru: 'удаление препарата',
+    en: 'delete medication',
+    sr: 'brisanje leka',
+    ja: '薬の削除',
+  },
+  delete_transaction: {
+    ru: 'удаление операции',
+    en: 'delete transaction',
+    sr: 'brisanje transakcije',
+    ja: '取引の削除',
+  },
+  delete_budget: { ru: 'удаление бюджета', en: 'delete budget', sr: 'brisanje budžeta', ja: '予算の削除' },
+  clear_trash: { ru: 'очистка корзины', en: 'empty trash', sr: 'pražnjenje korpe', ja: 'ゴミ箱を空にする' },
+  reset_finance_history: {
+    ru: 'сброс финансовой истории',
+    en: 'reset finance history',
+    sr: 'reset finansijske istorije',
+    ja: '取引履歴のリセット',
+  },
+  reset_or_rollback_settings: {
+    ru: 'сброс настроек',
+    en: 'reset settings',
+    sr: 'reset podešavanja',
+    ja: '設定のリセット',
+  },
+  update_settings: {
+    ru: 'изменение настроек',
+    en: 'update settings',
+    sr: 'izmena podešavanja',
+    ja: '設定の更新',
+  },
+  manage_routines: {
+    ru: 'управление рутинами',
+    en: 'manage routines',
+    sr: 'upravljanje rutinama',
+    ja: 'ルーティンの管理',
+  },
+  manage_presets: {
+    ru: 'управление пресетами',
+    en: 'manage presets',
+    sr: 'upravljanje presetima',
+    ja: 'プリセットの管理',
+  },
+  manage_rules: {
+    ru: 'управление правилами',
+    en: 'manage rules',
+    sr: 'upravljanje pravilima',
+    ja: 'ルールの管理',
+  },
+  manage_personas: {
+    ru: 'управление стилями',
+    en: 'manage styles',
+    sr: 'upravljanje stilovima',
+    ja: 'スタイルの管理',
+  },
+  manage_skills: {
+    ru: 'управление скиллами',
+    en: 'manage skills',
+    sr: 'upravljanje veštinama',
+    ja: 'スキルの管理',
+  },
+  manage_categories: {
+    ru: 'управление категориями',
+    en: 'manage categories',
+    sr: 'upravljanje kategorijama',
+    ja: 'カテゴリの管理',
+  },
+  manage_docs: {
+    ru: 'управление базой знаний',
+    en: 'manage knowledge docs',
+    sr: 'upravljanje bazom znanja',
+    ja: 'ドキュメントの管理',
+  },
+  manage_backlog: {
+    ru: 'управление бэклогом',
+    en: 'manage backlog',
+    sr: 'upravljanje backlogom',
+    ja: 'バックログの管理',
+  },
+  manage_session: {
+    ru: 'управление сессией',
+    en: 'manage session',
+    sr: 'upravljanje sesijom',
+    ja: 'セッションの管理',
+  },
+  add_tasks_batch: {
+    ru: 'добавление списка задач',
+    en: 'add tasks batch',
+    sr: 'dodavanje liste zadataka',
+    ja: 'タスクの一括追加',
+  },
+  restore_from_trash: {
+    ru: 'восстановление из корзины',
+    en: 'restore from trash',
+    sr: 'vraćanje iz korpe',
+    ja: 'ゴミ箱から復元',
+  },
+};
+
+const FALLBACK_ACTION_LABEL: Record<LocaleCode, string> = {
+  ru: 'действие',
+  en: 'action',
+  sr: 'radnja',
+  ja: '操作',
+};
+
+export function humanizeToolName(name: string, locale?: LocaleCode | null): string {
+  const loc = normalizeLocale(locale, 'ru');
+  const entry = TOOL_LABELS[name];
+  if (entry) return entry[loc];
+  return FALLBACK_ACTION_LABEL[loc];
+}
+
+function pickConfirmTarget(...candidates: unknown[]): string {
+  for (const raw of candidates) {
+    if (typeof raw === 'string') {
+      const trimmed = raw.trim();
+      if (trimmed) return trimmed;
+    } else if (typeof raw === 'number' && Number.isFinite(raw)) {
+      return String(raw);
+    }
+  }
+  return '';
+}
+
 function formatConfigConfirmDetail(name: string, args: Record<string, unknown>): string | null {
   if (name === 'update_settings') {
     const parts: string[] = [];
     if (args.model_provider !== undefined) {
-      parts.push(`провайдер → ${String(args.model_provider ?? 'по умолчанию')}`);
+      const providerLabel =
+        typeof args.model_provider === 'string' && args.model_provider.trim()
+          ? args.model_provider.trim()
+          : 'по умолчанию';
+      parts.push(`провайдер → ${providerLabel}`);
     }
     if (args.preferred_model !== undefined) {
-      parts.push(`модель → ${String(args.preferred_model ?? 'по умолчанию')}`);
+      const modelLabel =
+        typeof args.preferred_model === 'string' && args.preferred_model.trim()
+          ? args.preferred_model.trim()
+          : 'по умолчанию';
+      parts.push(`модель → ${modelLabel}`);
     }
     return parts.length > 0 ? ` (${parts.join(', ')})` : null;
   }
@@ -438,18 +582,18 @@ function formatConfigConfirmDetail(name: string, args: Record<string, unknown>):
     return ` (сброс настроек: ${section})`;
   }
   if (name === 'manage_skills') {
-    const action = String(args.action ?? '').trim();
-    const target = args.skill_id ?? args.builtin_id ?? args.key ?? '';
-    return action ? ` (${action}${target ? `: ${String(target)}` : ''})` : null;
+    const action = typeof args.action === 'string' ? args.action.trim() : '';
+    const target = pickConfirmTarget(args.skill_id, args.builtin_id, args.key);
+    return action ? ` (${action}${target ? `: ${target}` : ''})` : null;
   }
   if (name === 'manage_routines') {
-    const action = String(args.action ?? '').trim();
-    const target = args.name ?? args.id ?? '';
+    const action = typeof args.action === 'string' ? args.action.trim() : '';
+    const target = pickConfirmTarget(args.name, args.id);
     const access =
-      String(args.tool_access ?? '').trim().toLowerCase() === 'allow_writes'
+      typeof args.tool_access === 'string' && args.tool_access.trim().toLowerCase() === 'allow_writes'
         ? ', права записи allow_writes (без destroy)'
         : '';
-    return action ? ` (${action}${target ? `: ${String(target)}` : ''}${access})` : null;
+    return action ? ` (${action}${target ? `: ${target}` : ''}${access})` : null;
   }
   if (
     name === 'manage_presets' ||
@@ -458,9 +602,16 @@ function formatConfigConfirmDetail(name: string, args: Record<string, unknown>):
     name === 'manage_backlog' ||
     name === 'manage_categories'
   ) {
-    const action = String(args.action ?? '').trim();
-    const target = args.id ?? args.slug ?? args.name ?? args.item_id ?? args.category_id ?? args.target ?? '';
-    return action ? ` (${action}${target ? `: ${String(target)}` : ''})` : null;
+    const action = typeof args.action === 'string' ? args.action.trim() : '';
+    const target = pickConfirmTarget(
+      args.id,
+      args.slug,
+      args.name,
+      args.item_id,
+      args.category_id,
+      args.target,
+    );
+    return action ? ` (${action}${target ? `: ${target}` : ''})` : null;
   }
   return null;
 }
@@ -470,11 +621,14 @@ export function confirmationPrompt(
   args: Record<string, unknown>,
   locale?: LocaleCode | null,
 ): string {
-  const payload = { ...args };
-  delete payload.confirm;
+  const payload = withoutConfirm(args);
   const customDetail = formatConfigConfirmDetail(name, payload);
-  const detail = customDetail ?? (Object.keys(payload).length > 0 ? ` ${JSON.stringify(payload)}` : '');
-  return t(locale, 'agent.confirm_prompt', { name, detail });
+  const extracted = customDetail ? '' : extractConfirmLabel(payload);
+  const detail = customDetail ?? (extracted ? `: ${extracted}` : '');
+  return t(locale, 'agent.confirm_prompt', {
+    name: humanizeToolName(name, locale),
+    detail,
+  });
 }
 
 function isTrashDestroy(tool: Tool | null): boolean {
@@ -497,28 +651,49 @@ function truncateTrashLabel(label: string, maxLen = 80): string {
   return `${label.slice(0, maxLen - 3)}...`;
 }
 
-function formatTrashTarget(call: PendingConfirmationCall): string {
-  const payload = withoutConfirm(call.args);
-  const taskIdLabel = formatIdTarget(payload.task_id);
-  const idLabel = formatIdTarget(payload.id);
-  const rawLabel =
-    typeof payload.query === 'string' && payload.query.trim()
-      ? payload.query.trim()
-      : typeof payload.title === 'string' && payload.title.trim()
-        ? payload.title.trim()
-        : taskIdLabel !== null
-          ? taskIdLabel
-          : idLabel !== null
-            ? idLabel
-            : Object.keys(payload).length > 0
-              ? JSON.stringify(payload)
-              : '';
-  const label = rawLabel ? truncateTrashLabel(rawLabel, 80) : '';
-  return label ? `${call.name}(${label})` : call.name;
+function extractConfirmLabel(payload: Record<string, unknown>): string {
+  for (const key of [
+    'query',
+    'title',
+    'name',
+    'liability_name',
+    'account_name',
+    'medication_name',
+    'category_name',
+    'new_name',
+  ]) {
+    const val = payload[key];
+    if (typeof val === 'string' && val.trim()) {
+      return truncateTrashLabel(val.trim(), 80);
+    }
+  }
+  for (const idKey of [
+    'task_id',
+    'note_id',
+    'account_id',
+    'liability_id',
+    'medication_id',
+    'budget_id',
+    'transaction_id',
+    'id',
+  ]) {
+    const formatted = formatIdTarget(payload[idKey]);
+    if (formatted !== null) return truncateTrashLabel(formatted, 80);
+  }
+  return '';
 }
 
-function formatTrashTargets(batch: readonly PendingConfirmationCall[]): string {
-  const preview = batch.slice(0, 5).map(formatTrashTarget);
+function formatTrashTarget(call: PendingConfirmationCall, locale?: LocaleCode | null): string {
+  const action = humanizeToolName(call.name, locale);
+  const label = extractConfirmLabel(withoutConfirm(call.args));
+  return label ? `${action}: ${label}` : action;
+}
+
+function formatTrashTargets(
+  batch: readonly PendingConfirmationCall[],
+  locale?: LocaleCode | null,
+): string {
+  const preview = batch.slice(0, 5).map((call) => formatTrashTarget(call, locale));
   const rest = batch.length - preview.length;
   return rest > 0 ? `${preview.join(', ')} (+${rest})` : preview.join(', ');
 }
@@ -529,7 +704,7 @@ export function batchTrashConfirmationPrompt(
 ): string {
   return t(locale, 'agent.confirm_batch_trash', {
     count: batch.length,
-    targets: formatTrashTargets(batch),
+    targets: formatTrashTargets(batch, locale),
   });
 }
 
@@ -538,7 +713,7 @@ export function nextTrashConfirmationPrompt(
   locale?: LocaleCode | null,
 ): string {
   return t(locale, 'agent.confirm_next_trash', {
-    targets: formatTrashTargets(batch),
+    targets: formatTrashTargets(batch, locale),
   });
 }
 
@@ -832,7 +1007,10 @@ function deadlineReply(
   if (writes.length > 0) {
     const shown = writes
       .slice(0, 3)
-      .map((step) => `• ${truncate((step.observation ?? step.action?.name ?? '').trim(), 120)}`);
+      .map((step) => {
+        const fallback = step.action ? humanizeToolName(step.action.name, locale) : '';
+        return `• ${truncate((step.observation ?? fallback).trim(), 120)}`;
+      });
     parts.push(`${t(locale, 'agent.deadline_done_header')}\n${shown.join('\n')}`);
     if (writes.length > shown.length) {
       parts.push(t(locale, 'agent.deadline_more', { count: writes.length - shown.length }));

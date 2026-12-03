@@ -78,6 +78,9 @@ export interface Message {
     message_id?: number;
     text?: string;
     caption?: string;
+    photo?: unknown[];
+    voice?: unknown;
+    document?: { file_name?: string };
     from?: TelegramUser;
   };
   /** Inline-клавиатура сообщения: нужна, чтобы убрать из неё уже решённые строки. */

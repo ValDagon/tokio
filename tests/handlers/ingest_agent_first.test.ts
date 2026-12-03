@@ -35,6 +35,7 @@ import { parseFinancialIntent } from '../../src/lib/financial-parser';
 import { listNotes } from '../../src/lib/dal/notes';
 import * as sttModule from '../../src/lib/stt';
 import * as geminiModule from '../../src/lib/gemini';
+import * as visionModule from '../../src/lib/vision';
 import { readDailyDiary } from '../../src/lib/diary';
 import { kvGet, kvSet } from '../../src/lib/dal/misc';
 import { routeMessage, resetRouterSeams } from '../../src/handlers/router';
@@ -242,6 +243,30 @@ describe('T0b — подпись к фото доходит до агента б
   const PHOTO = [{ file_id: 'file-1', width: 100, height: 100 }];
   const CAPTION = 'на фото список покупок из магазина';
 
+  beforeEach(() => {
+    (api as { getFileContent?: unknown }).getFileContent = vi
+      .fn()
+      .mockResolvedValue(new Uint8Array([1, 2, 3]));
+    vi.spyOn(visionModule, 'analyzeImageContent').mockResolvedValue({
+      type: 'note',
+      summary: 'Список покупок',
+      textContent: 'Молоко, хлеб',
+      receipt: null,
+      invoice: null,
+      balance: [],
+      tasks: [],
+      isFallback: false,
+      errors: [],
+      model: 'gemini-2.5-flash',
+      usage: null,
+    });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    delete (api as { getFileContent?: unknown }).getFileContent;
+  });
+
   it('подпись без глагола-триггера и без `?` доходит до агента', async () => {
     runAgentMock.mockResolvedValue(HANDLED_RUN);
     expect(CAPTION.endsWith('?')).toBe(false);
@@ -249,7 +274,10 @@ describe('T0b — подпись к фото доходит до агента б
     await handlePhotoMessage(USER, CHAT, PHOTO, CAPTION);
 
     expect(runAgentMock).toHaveBeenCalledTimes(1);
-    expect(runAgentMock.mock.calls[0][0]).toMatchObject({ userId: USER, text: CAPTION });
+    expect(runAgentMock.mock.calls[0][0]).toMatchObject({ userId: USER });
+    expect(String((runAgentMock.mock.calls[0][0] as { text?: string }).text ?? '')).toContain(
+      CAPTION,
+    );
   });
 
   it('пересланное фото к агенту не идёт', async () => {
