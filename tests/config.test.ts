@@ -1,4 +1,5 @@
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
@@ -16,6 +17,7 @@ import {
   setConfigOverrides,
 } from '../src/lib/config';
 import { collectTargetFiles, normalizeAntiSplit, scanContent } from '../scripts/check-leaks.mjs';
+import { inspectSecretsSnapshot, readRevisionFromState } from '../scripts/verify-deploy.mjs';
 
 afterEach(() => {
   resetConfigCache();
@@ -33,7 +35,7 @@ describe('дефолты конфига — нейтральные', () => {
     expect(config.betaWhitelist).toEqual([]);
     expect(config.adminIds).toEqual([]);
     expect(config.geminiModels).toEqual([...DEFAULT_GEMINI_MODELS]);
-    expect(primaryModel(config)).toBe('gemini-4-hydrogen');
+    expect(primaryModel(config)).toBe(DEFAULT_GEMINI_MODELS[0]);
   });
 
   it('константы дефолтов совпадают с базовой спецификацией', () => {
@@ -183,5 +185,83 @@ describe('нейтральность исходников и сканер уте
         privatePatterns: ['SecretMarker'],
       }),
     ).toEqual(['[Layer2:private] src/sample.ts matched private pattern']);
+  });
+});
+
+describe('verify-deploy: проверка снимка secrets.js', () => {
+  it('отклоняет сборочную заглушку (stub)', () => {
+    const stub = [
+      '// Auto-generated fallback stub for compilation.',
+      'export const ADMIN_IDS = [42];',
+      "export const GEMINI_API_KEY = 'fake-gemini-key';",
+    ].join('\n');
+
+    const result = inspectSecretsSnapshot(stub);
+    expect(result.ok).toBe(false);
+    expect(result.failures[0]?.message).toContain('build stub');
+  });
+
+  it('отклоняет пустой ADMIN_IDS и пустой GEMINI_API_KEY', () => {
+    const emptySnapshot = [
+      'export const ADMIN_IDS = [];',
+      "export const GEMINI_API_KEY = '   ';",
+    ].join('\n');
+
+    const result = inspectSecretsSnapshot(emptySnapshot);
+    expect(result.ok).toBe(false);
+    expect(result.failures.map((f: { message: string }) => f.message)).toEqual([
+      'deployed ADMIN_IDS is empty',
+      'deployed GEMINI_API_KEY is empty',
+    ]);
+  });
+
+  it('принимает валидный снимок без печати значений и проверяет MASTER_KEY только при --require-master-key', () => {
+    const secretSentinel = 'fake-gemini-value-never-echoed';
+    const masterSentinel = 'fake-master-value-never-echoed';
+    const snapshotWithoutMaster = [
+      'export const ADMIN_IDS = [101, 202];',
+      `export const GEMINI_API_KEY = '${secretSentinel}';`,
+      "export const MASTER_KEY = '';",
+    ].join('\n');
+
+    const relaxed = inspectSecretsSnapshot(snapshotWithoutMaster);
+    expect(relaxed.ok).toBe(true);
+    expect(relaxed.passed.join('\n')).not.toContain(secretSentinel);
+
+    const strictFail = inspectSecretsSnapshot(snapshotWithoutMaster, { requireMasterKey: true });
+    expect(strictFail.ok).toBe(false);
+    expect(strictFail.failures.map((f: { message: string }) => f.message)).toEqual([
+      'deployed MASTER_KEY is empty',
+    ]);
+
+    const snapshotWithMaster = [
+      'export const ADMIN_IDS = [101];',
+      `export const GEMINI_API_KEY = '${secretSentinel}';`,
+      `export const MASTER_KEY = '${masterSentinel}';`,
+    ].join('\n');
+
+    const strictPass = inspectSecretsSnapshot(snapshotWithMaster, { requireMasterKey: true });
+    expect(strictPass.ok).toBe(true);
+    expect(strictPass.passed.join('\n')).not.toContain(secretSentinel);
+    expect(strictPass.passed.join('\n')).not.toContain(masterSentinel);
+  });
+});
+
+describe('verify-deploy: readRevisionFromState', () => {
+  it('возвращает null при отсутствии файла или битом JSON и ревизию из валидного state.json', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'tokio-state-test-'));
+    try {
+      expect(readRevisionFromState(join(dir, 'missing.json'))).toBeNull();
+
+      const invalidPath = join(dir, 'invalid.json');
+      writeFileSync(invalidPath, '{not-json', 'utf8');
+      expect(readRevisionFromState(invalidPath)).toBeNull();
+
+      const validPath = join(dir, 'state.json');
+      writeFileSync(validPath, JSON.stringify({ last_known_revision: 42 }), 'utf8');
+      expect(readRevisionFromState(validPath)).toBe(42);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

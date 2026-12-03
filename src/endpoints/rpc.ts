@@ -120,7 +120,7 @@ import {
 } from '../lib/prefs.js';
 import { exportUserData, importBackup, type BackupMode } from '../lib/backup.js';
 import { normalizeLocale } from '../lib/i18n.js';
-import { getOverlay, getOverlaySkills } from '../lib/overlay.js';
+import { getDefaultPersonaStyle, getOverlay, getOverlaySkills } from '../lib/overlay.js';
 import { CUSTOM_INSTRUCTIONS_SLUG } from '../lib/agent/constants.js';
 import { saveDirectives, splitDirectives } from '../lib/learning.js';
 import {
@@ -408,7 +408,7 @@ async function loadUserDirectives(
   const parsed = splitDirectives(chapter?.content ?? '');
   return {
     instructions: parsed.instructions,
-    style: parsed.style ?? 'mentor',
+    style: parsed.style ?? getDefaultPersonaStyle(),
   };
 }
 
@@ -435,7 +435,7 @@ async function buildSettingsResponse(effectiveUserId: number): Promise<Record<st
     summary_time: user?.summaryTime ?? '07:00',
     low_stimulation_mode: user?.lowStimulationMode ?? false,
     custom_instructions: state.directives.instructions,
-    persona_style: state.directives.style ?? 'mentor',
+    persona_style: state.directives.style ?? getDefaultPersonaStyle(),
     role: 'admin',
     onboarded: true,
     has_byok_key: Boolean(user?.byok?.ciphertext),

@@ -39,7 +39,12 @@ import {
   saveDirectives,
   splitDirectives,
 } from '../../learning';
-import { findOverlaySkill, getOverlaySkills } from '../../overlay';
+import {
+  findOverlaySkill,
+  getBuiltinPersonaIds,
+  getDefaultPersonaStyle,
+  getOverlaySkills,
+} from '../../overlay.js';
 import { loadUserPrefs } from '../../prefs';
 import { listLiabilities } from '../../dal/finances';
 import { listDoses, listMedications } from '../../dal/medications';
@@ -254,14 +259,14 @@ async function synthesizeLifeContext(args: ToolArgs, ctx: ToolContext): Promise<
     if (notes.length > 0) {
       sections.push('\n📝 **Заметки и мысли:**');
       for (const note of notes) {
-        sections.push(`• [${note.column}] ${noteText(note)}`);
+        sections.push(`• [${note.column}] ${noteText(note)} [#${note.id}]`);
       }
     }
 
     if (rawNotes.length > 0) {
       sections.push('\n📥 **Свежие мысли и инбокс (raw / inbox):**');
       for (const note of rawNotes) {
-        sections.push(`• [${note.column}] ${snippet(noteText(note), 100)}`);
+        sections.push(`• [${note.column}] ${snippet(noteText(note), 100)} [#${note.id}]`);
       }
     }
 
@@ -291,7 +296,7 @@ async function synthesizeLifeContext(args: ToolArgs, ctx: ToolContext): Promise<
         .filter((liability) => liability.monthlyPaymentCents > 0)
         .map(
           (liability) =>
-            `${liability.name}: ${formatMoney(liability.monthlyPaymentCents, liability.currency)} (день ${liability.paymentDay ?? '—'})`,
+            `${liability.name}: ${formatMoney(liability.monthlyPaymentCents, liability.currency)} (день ${liability.paymentDay ?? '—'}) [#${liability.id}]`,
         );
 
       sections.push('\n💳 **Финансовые обязательства:**');
@@ -306,7 +311,7 @@ async function synthesizeLifeContext(args: ToolArgs, ctx: ToolContext): Promise<
       for (const task of tasks) {
         const name = task.categoryId !== null ? categoryNames.get(task.categoryId) : undefined;
         const category = name ? ` [${name}]` : '';
-        sections.push(`• ${task.title}${category}`);
+        sections.push(`• ${task.title}${category} [#${task.id}]`);
       }
     }
 
@@ -314,7 +319,7 @@ async function synthesizeLifeContext(args: ToolArgs, ctx: ToolContext): Promise<
       sections.push('\n💊 **Приём препаратов:**');
       for (const medication of medications) {
         const times = medication.times.length > 0 ? ` в ${medication.times.join(', ')}` : '';
-        sections.push(`• ${medication.name} (${medication.dosage || '—'})${times}`);
+        sections.push(`• ${medication.name} (${medication.dosage || '—'})${times} [#${medication.id}]`);
       }
     }
 
@@ -363,8 +368,6 @@ async function synthesizeLifeContext(args: ToolArgs, ctx: ToolContext): Promise<
 // update_custom_directives / get_custom_directives
 // ---------------------------------------------------------------------------
 
-const STYLES: readonly string[] = ['mentor', 'strategist', 'calm_partner', 'concise'];
-
 interface DirectivesState {
   instructions: string;
   style: string;
@@ -376,10 +379,11 @@ function parseDirectives(
   customPersonaIds: readonly string[] = [],
 ): DirectivesState {
   const { instructions, style } = splitDirectives(content);
-  const validStyle = style && (STYLES.includes(style) || customPersonaIds.includes(style));
+  const builtinStyles = getBuiltinPersonaIds();
+  const validStyle = style && (builtinStyles.includes(style) || customPersonaIds.includes(style));
   return {
     instructions,
-    style: validStyle ? style : 'mentor',
+    style: validStyle ? style : getDefaultPersonaStyle(),
   };
 }
 
@@ -399,7 +403,7 @@ async function updateCustomDirectives(args: ToolArgs, ctx: ToolContext): Promise
   const requestedStyle = asText(args.persona_style);
   const prefs = await loadUserPrefs(ctx.userId).catch(() => ({ brain: undefined }));
   const customPersonas = prefs.brain?.customPersonas ?? {};
-  const allowedStyles = [...STYLES, ...Object.keys(customPersonas)];
+  const allowedStyles = [...new Set([...getBuiltinPersonaIds(), ...Object.keys(customPersonas)])];
   if (requestedStyle !== null && !allowedStyles.includes(requestedStyle)) {
     return fail(
       `Неизвестный стиль «${requestedStyle}». Доступные: ${allowedStyles.join(', ')}.`,
@@ -868,7 +872,7 @@ export const reasoningTools: Tool[] = [
         instructions: { type: 'string', description: 'Новые правила поведения и стиль общения.' },
         persona_style: {
           type: 'string',
-          description: 'Стиль: mentor, strategist, calm_partner, concise.',
+          description: 'Стиль общения (id встроенной или кастомной персоны; по умолчанию mentor).',
         },
       },
       required: ['instructions'],

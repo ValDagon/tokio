@@ -215,6 +215,14 @@ export interface UiConfigCustomPersona {
   instructions: string;
 }
 
+export interface PersonaPreset {
+  id: string;
+  title: string;
+  desc: string;
+  isCustom?: boolean;
+  isCustomized?: boolean;
+}
+
 export interface UiConfigAdhd {
   focusLimit: number | null;
   staleAfterDays: number | null;
@@ -248,6 +256,7 @@ export interface UiConfig {
     accountThemes: UiConfigAccountTheme[];
   };
   adhd?: UiConfigAdhd;
+  builtinPersonas: string[];
   personas?: UiConfigCustomPersona[];
   summary?: UiConfigSummary;
 }

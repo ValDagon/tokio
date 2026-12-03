@@ -61,9 +61,15 @@ import {
   setPersonaStyle,
   splitDirectives,
 } from '../../learning.js';
-import { findOverlaySkill, getOverlay, getOverlaySkills, getPersonaStyleText } from '../../overlay.js';
 import {
-  BUILTIN_PERSONA_IDS,
+  findOverlaySkill,
+  getBuiltinPersonaIds,
+  getDefaultPersonaStyle,
+  getOverlay,
+  getOverlaySkills,
+  getPersonaStyleText,
+} from '../../overlay.js';
+import {
   DEFAULT_LIABILITY_WARNING_DAYS,
   DEFAULT_MEDICATION_REMINDER_WINDOW_MINUTES,
   DEFAULT_MORNING_DIGEST_WINDOW_MINUTES,
@@ -145,6 +151,7 @@ import {
   type RoutineSummaryKind,
   type RoutineToolAccess,
   type SettingsPreset,
+  type SettingsSnapshotState,
   type UserPrefs,
 } from '../../prefs.js';
 import { PROVIDER_IDS, parseProviderId } from '../../provider/index.js';
@@ -284,6 +291,15 @@ async function getSettingsTool(args: ToolArgs, ctx: ToolContext): Promise<ToolOu
     const overlaySkills = getOverlaySkills();
     const disabledBuiltin = new Set(state.prefs.brain?.disabledBuiltinSkills ?? []);
     const customPersonas = state.prefs.brain?.customPersonas ?? {};
+    const builtinIds = getBuiltinPersonaIds();
+    const builtinSet = new Set(builtinIds);
+    const activeStyle = state.directives.style ?? getDefaultPersonaStyle();
+    const isOverriddenBuiltin =
+      builtinSet.has(activeStyle) && Object.hasOwn(customPersonas, activeStyle);
+    const pureCustomCount = Object.keys(customPersonas).filter((id) => !builtinSet.has(id)).length;
+    const overriddenBuiltinsCount = Object.keys(customPersonas).filter((id) =>
+      builtinSet.has(id),
+    ).length;
     const presets = state.prefs.presets ?? {};
     const rules = listLearnedRulesSync(state.directives.instructions);
 
@@ -324,8 +340,11 @@ async function getSettingsTool(args: ToolArgs, ctx: ToolContext): Promise<ToolOu
       );
     }
     if (section === 'all' || section === 'brain') {
+      const styleLabel = isOverriddenBuiltin ? `${activeStyle} (изменена)` : activeStyle;
+      const overridePart =
+        overriddenBuiltinsCount > 0 ? `, изменено базовых=${overriddenBuiltinsCount}` : '';
       lines.push(
-        `• Мозг и персонализация: имя ассистента=${state.prefs.assistantName ?? 'по умолчанию'}, персона=${state.directives.style ?? 'mentor'}, кастомных персон=${Object.keys(customPersonas).length}, правил /learn=${rules.length}`,
+        `• Мозг и персонализация: имя ассистента=${state.prefs.assistantName ?? 'по умолчанию'}, персона=${styleLabel}, кастомных персон=${pureCustomCount}${overridePart}, правил /learn=${rules.length}`,
       );
       lines.push(
         `• Скиллы: встроенных=${overlaySkills.length} (отключено: ${disabledBuiltin.size}), пользовательских=${userSkills.length} (active=${activeUserSkills}, pending=${pendingUserSkills}, disabled=${disabledUserSkills})`,
@@ -428,7 +447,7 @@ async function getSettingsTool(args: ToolArgs, ctx: ToolContext): Promise<ToolOu
           available_providers: providerStatuses,
         },
         brain: {
-          persona_style: state.directives.style ?? 'mentor',
+          persona_style: state.directives.style ?? getDefaultPersonaStyle(),
           rules_count: rules.length,
           custom_personas: Object.values(customPersonas),
           disabled_builtin_skills: [...disabledBuiltin],
@@ -2115,7 +2134,7 @@ async function manageRulesTool(args: ToolArgs, ctx: ToolContext): Promise<ToolOu
         listLearnedRules(ctx.userId),
         getChapter(ctx.userId, CUSTOM_INSTRUCTIONS_SLUG),
       ]);
-      const style = splitDirectives(chapter?.content ?? '').style ?? 'mentor';
+      const style = splitDirectives(chapter?.content ?? '').style ?? getDefaultPersonaStyle();
       if (rules.length === 0) {
         return {
           ok: true,
@@ -2180,26 +2199,111 @@ async function manageRulesTool(args: ToolArgs, ctx: ToolContext): Promise<ToolOu
 // 6. manage_personas
 // ---------------------------------------------------------------------------
 
+function findBuiltinPersonaId(
+  raw: string,
+  builtinIds: readonly string[],
+  customMap: Readonly<Record<string, CustomPersona>>,
+): string | null {
+  const needle = raw.trim().toLowerCase();
+  if (!needle) return null;
+  const slugNeedle = normalizeConfigSlug(raw);
+  const byId = builtinIds.find(
+    (bId) => bId.toLowerCase() === needle || (slugNeedle && bId.toLowerCase() === slugNeedle),
+  );
+  if (byId) return byId;
+  const byOverriddenName = builtinIds.find((bId) => {
+    const ov = Object.hasOwn(customMap, bId) ? customMap[bId] : undefined;
+    return Boolean(ov && ov.name.trim().toLowerCase() === needle);
+  });
+  return byOverriddenName ?? null;
+}
+
+async function resetBuiltinOverride(
+  ctx: ToolContext,
+  state: SettingsSnapshotState,
+  targetId: string,
+  customMap: Record<string, CustomPersona>,
+  fromDelete = false,
+): Promise<ToolOutcome> {
+  if (!Object.hasOwn(customMap, targetId)) {
+    if (fromDelete) {
+      return fail(
+        `Базовую персону «${targetId}» нельзя удалить — её можно изменить через action: "upsert".`,
+      );
+    }
+    return {
+      ok: true,
+      content: `ℹ️ Базовая персона «${targetId}» уже использует настройку по умолчанию.`,
+      data: { id: targetId, reset: false },
+    };
+  }
+
+  await pushPrefsSnapshot(ctx.userId, `Сброс базовой персоны «${targetId}»`, state);
+  delete customMap[targetId];
+  await saveUserPrefs(ctx.userId, {
+    ...state.prefs,
+    brain: { ...(state.prefs.brain ?? {}), customPersonas: customMap },
+  });
+  return {
+    ok: true,
+    content: `🔄 Переопределение базовой персоны «${targetId}» сброшено к настройке по умолчанию.`,
+    data: fromDelete ? { deleted_id: targetId, reset: true } : { id: targetId, reset: true },
+  };
+}
+
 async function managePersonasTool(args: ToolArgs, ctx: ToolContext): Promise<ToolOutcome> {
   const action = asText(args.action)?.toLowerCase();
-  if (!action || !['list', 'switch', 'upsert', 'delete'].includes(action)) {
-    return fail('Укажите action: "list", "switch", "upsert" или "delete".');
+  if (!action || !['list', 'switch', 'upsert', 'reset', 'delete'].includes(action)) {
+    return fail('Укажите action: "list", "switch", "upsert", "reset" или "delete".');
   }
 
   try {
     const state = await captureSettingsState(ctx.userId);
-    const activeId = state.directives.style ?? 'mentor';
+    const builtinIds = getBuiltinPersonaIds();
+    const builtinSet = new Set(builtinIds);
+    const defaultStyle = getDefaultPersonaStyle();
+    const activeId = state.directives.style ?? defaultStyle;
     const customMap = { ...(state.prefs.brain?.customPersonas ?? {}) };
     const locale = state.profile.language;
 
     if (action === 'list') {
-      const lines = [`🎭 **Стили и персоны (активна: \`${activeId}\`):**`, '', 'Встроенные:'];
-      for (const id of BUILTIN_PERSONA_IDS) {
+      const lines = [`🎭 **Стили и персоны (активна: \`${activeId}\`):**`, '', 'Базовые:'];
+      const builtinData: Array<{
+        id: string;
+        name: string;
+        description: string;
+        instructions: string;
+        overridden: boolean;
+      }> = [];
+      for (const id of builtinIds) {
         const mark = activeId === id ? ' ✅' : '';
-        const desc = getPersonaStyleText(id, locale) ?? id;
-        lines.push(`• \`${id}\`${mark}: ${desc}`);
+        const override = Object.hasOwn(customMap, id) ? customMap[id] : undefined;
+        if (override) {
+          const namePart =
+            override.name && override.name.trim().toLowerCase() !== id.toLowerCase()
+              ? ` (${override.name})`
+              : '';
+          lines.push(`• \`${id}\`${namePart} [базовая, изменена]${mark}: ${override.instructions}`);
+          builtinData.push({
+            id,
+            name: override.name,
+            description: override.description,
+            instructions: override.instructions,
+            overridden: true,
+          });
+        } else {
+          const desc = getPersonaStyleText(id, locale) ?? id;
+          lines.push(`• \`${id}\` [базовая]${mark}: ${desc}`);
+          builtinData.push({
+            id,
+            name: id,
+            description: desc,
+            instructions: desc,
+            overridden: false,
+          });
+        }
       }
-      const customs = Object.values(customMap);
+      const customs = Object.values(customMap).filter((p) => !builtinSet.has(p.id));
       lines.push('', `Кастомные (${customs.length}):`);
       if (customs.length === 0) {
         lines.push('— пока не созданы');
@@ -2212,8 +2316,25 @@ async function managePersonasTool(args: ToolArgs, ctx: ToolContext): Promise<Too
       return {
         ok: true,
         content: lines.join('\n'),
-        data: { active: activeId, builtin: [...BUILTIN_PERSONA_IDS], custom: customs },
+        data: { active: activeId, builtin: builtinData, custom: customs },
       };
+    }
+
+    if (action === 'reset') {
+      const rawTarget = asText(args.id) ?? asText(args.name);
+      let targetId: string | null = null;
+      if (rawTarget) {
+        targetId = findBuiltinPersonaId(rawTarget, builtinIds, customMap);
+        if (!targetId) {
+          return fail(
+            `Персона «${rawTarget}» не является базовой. Сбросить можно только базовую персону (${builtinIds.join(', ')}).`,
+          );
+        }
+      } else {
+        targetId = builtinSet.has(activeId) ? activeId : defaultStyle;
+      }
+
+      return await resetBuiltinOverride(ctx, state, targetId, customMap);
     }
 
     const rawId = asText(args.id) ?? asText(args.name);
@@ -2221,21 +2342,25 @@ async function managePersonasTool(args: ToolArgs, ctx: ToolContext): Promise<Too
 
     if (action === 'switch') {
       const needle = rawId.trim().toLowerCase();
-      let resolvedId: string | null = null;
-      if (BUILTIN_PERSONA_IDS.includes(needle)) {
-        resolvedId = needle;
-      } else if (Object.hasOwn(customMap, needle)) {
-        resolvedId = needle;
-      } else {
-        const byName = Object.values(customMap).find(
-          (p) => p.name.trim().toLowerCase() === needle,
-        );
-        if (byName) resolvedId = byName.id;
+      const slugNeedle = normalizeConfigSlug(rawId);
+      let resolvedId = findBuiltinPersonaId(rawId, builtinIds, customMap);
+      if (!resolvedId) {
+        if (Object.hasOwn(customMap, needle)) {
+          resolvedId = needle;
+        } else if (slugNeedle && Object.hasOwn(customMap, slugNeedle)) {
+          resolvedId = slugNeedle;
+        } else {
+          const byName = Object.values(customMap).find(
+            (p) => p.name.trim().toLowerCase() === needle,
+          );
+          if (byName) resolvedId = byName.id;
+        }
       }
 
       if (!resolvedId) {
+        const customOnlyIds = Object.keys(customMap).filter((cid) => !builtinSet.has(cid));
         return fail(
-          `Персона «${rawId}» не найдена. Встроенные: ${BUILTIN_PERSONA_IDS.join(', ')}; кастомные: ${Object.keys(customMap).join(', ') || 'нет'}.`,
+          `Персона «${rawId}» не найдена. Базовые: ${builtinIds.join(', ')}; кастомные: ${customOnlyIds.join(', ') || 'нет'}.`,
         );
       }
 
@@ -2251,16 +2376,19 @@ async function managePersonasTool(args: ToolArgs, ctx: ToolContext): Promise<Too
     if (action === 'upsert') {
       const id = normalizeConfigSlug(asText(args.id) ?? rawId);
       if (!id) return fail('Укажите id персоны латиницей (например, deep_architect).');
-      if (BUILTIN_PERSONA_IDS.includes(id)) {
-        return fail(`Встроенную персону «${id}» нельзя перезаписать. Выбери другое имя/id.`);
-      }
-      const name = truncate(asText(args.name) ?? id, 80);
+      const isBuiltin = builtinSet.has(id);
+      const existing = Object.hasOwn(customMap, id) ? customMap[id] : undefined;
       const instructions = asText(args.instructions);
       if (!instructions) return fail('Укажите инструкции стиля для персоны (instructions).');
-      const description = truncate(asText(args.description) ?? name, 240);
+      const name = truncate(asText(args.name) ?? (isBuiltin ? existing?.name || id : id), 80);
+      const description = truncate(asText(args.description) ?? existing?.description ?? '', 240);
       const activate = asBool(args.activate) === true;
 
-      await pushPrefsSnapshot(ctx.userId, `Сохранение персоны «${name}»`, state);
+      await pushPrefsSnapshot(
+        ctx.userId,
+        isBuiltin ? `Обновление базовой персоны «${id}»` : `Сохранение персоны «${name}»`,
+        state,
+      );
       const persona: CustomPersona = {
         id,
         name,
@@ -2278,19 +2406,26 @@ async function managePersonasTool(args: ToolArgs, ctx: ToolContext): Promise<Too
       }
       return {
         ok: true,
-        content: `🎭 Кастомная персона **«${persona.name}»** (\`${persona.id}\`) сохранена${activate ? ' и активирована' : ''}.`,
-        data: { persona, activated: activate },
+        content: isBuiltin
+          ? `🎭 Базовая персона **«${persona.name}»** (\`${persona.id}\`) обновлена${activate ? ' и активирована' : ''}. При необходимости её можно вернуть к настройке по умолчанию через \`action: "reset"\`.`
+          : `🎭 Кастомная персона **«${persona.name}»** (\`${persona.id}\`) сохранена${activate ? ' и активирована' : ''}.`,
+        data: { persona, activated: activate, builtin: isBuiltin },
       };
     }
 
     // delete
-    const needle = normalizeConfigSlug(rawId);
-    if (BUILTIN_PERSONA_IDS.includes(needle) || BUILTIN_PERSONA_IDS.includes(rawId.toLowerCase())) {
-      return fail('Встроенные 4 персоны нельзя удалить.');
+    const builtinTarget = findBuiltinPersonaId(rawId, builtinIds, customMap);
+    if (builtinTarget) {
+      return await resetBuiltinOverride(ctx, state, builtinTarget, customMap, true);
     }
+
+    const needle = normalizeConfigSlug(rawId);
+    const lowerRaw = rawId.trim().toLowerCase();
     const target =
       (needle && Object.hasOwn(customMap, needle) ? customMap[needle] : undefined) ??
-      Object.values(customMap).find((p) => p.name.trim().toLowerCase() === rawId.toLowerCase());
+      Object.values(customMap).find(
+        (p) => !builtinSet.has(p.id) && p.name.trim().toLowerCase() === lowerRaw,
+      );
     if (!target) return fail(`Кастомная персона «${rawId}» не найдена.`);
 
     await pushPrefsSnapshot(ctx.userId, `Удаление персоны «${target.name}»`, state);
@@ -2300,11 +2435,11 @@ async function managePersonasTool(args: ToolArgs, ctx: ToolContext): Promise<Too
       brain: { ...(state.prefs.brain ?? {}), customPersonas: customMap },
     });
     if (activeId === target.id) {
-      await setPersonaStyle(ctx.userId, 'mentor');
+      await setPersonaStyle(ctx.userId, defaultStyle);
     }
     return {
       ok: true,
-      content: `🗑️ Кастомная персона **«${target.name}»** (\`${target.id}\`) удалена.${activeId === target.id ? ' Активный стиль возвращён к mentor.' : ''}`,
+      content: `🗑️ Кастомная персона **«${target.name}»** (\`${target.id}\`) удалена.${activeId === target.id ? ` Активный стиль возвращён к ${defaultStyle}.` : ''}`,
       data: { deleted_id: target.id },
     };
   } catch (error) {
@@ -2946,7 +3081,7 @@ export const configTools: Tool[] = [
     name: 'get_settings',
     effect: { kind: 'read' },
     description:
-      'Показывает все текущие настройки: профиль, AI-параметры, СДВГ-щит/фокус/стагнацию, финансовые алиасы/резерв/runway, шаблон дневника, тихие часы и 5 проактивных джоб, кастомные рутины, настройки Mini App (вкладки/роли счетов), персоны/правила/скиллы, пресеты, историю откатов и статус сессии. Только чтение.',
+      'Показать текущие настройки (профиль, AI, СДВГ, финансы, дневник, проактивность, рутины, Mini App, персоны, скиллы, пресеты, сессия). Только чтение.',
     schema: {
       type: 'object',
       properties: {
@@ -2966,7 +3101,7 @@ export const configTools: Tool[] = [
             'presets',
             'session',
           ],
-          description: 'Необязательный фильтр секции (по умолчанию all).',
+          description: 'Секция (дефолт all).',
         },
       },
       required: [],
@@ -2979,64 +3114,64 @@ export const configTools: Tool[] = [
     confirmWhen: (args) =>
       args.model_provider !== undefined || args.preferred_model !== undefined,
     description:
-      'Обновляет профиль, AI-параметры, СДВГ-щит и фокус (adhd), финансовые правила/резерв/runway (finance), шаблон дневника (diary), тихие часы и 5 встроенных проактивных джоб (proactive), а также вкладки и роли счетов Mini App (miniapp). API-ключи здесь запрещены.',
+      'Обновить профиль, AI, СДВГ (adhd), финансы/runway (finance), дневник (diary), тихие часы/проактивные джобы (proactive) и Mini App (miniapp). Без API-ключей.',
     schema: {
       type: 'object',
       properties: {
-        name: { type: 'string', description: 'Имя пользователя (или "none" для очистки).' },
-        language: { type: 'string', enum: ['ru', 'en', 'sr', 'ja'], description: 'Язык интерфейса и ответов.' },
-        timezone: { type: 'string', description: 'IANA-таймзона, например Europe/Belgrade.' },
-        base_currency: { type: 'string', description: 'Базовая валюта ISO-4217 (EUR, USD, RUB…).' },
-        summary_time: { type: 'string', description: 'Время утренней сводки ЧЧ:ММ (например 08:30).' },
-        low_stimulation_mode: { type: 'boolean', description: 'Включить/выключить спокойный режим (Calm ADHD).' },
-        assistant_name: { type: 'string', description: 'Пользовательское имя ассистента (или "default" для сброса).' },
+        name: { type: 'string', description: 'Имя ("none" — очистить).' },
+        language: { type: 'string', enum: ['ru', 'en', 'sr', 'ja'], description: 'Язык интерфейса.' },
+        timezone: { type: 'string', description: 'IANA-таймзона (напр. Europe/Belgrade).' },
+        base_currency: { type: 'string', description: 'Валюта ISO-4217 (EUR, USD…).' },
+        summary_time: { type: 'string', description: 'Время сводки, ЧЧ:ММ.' },
+        low_stimulation_mode: { type: 'boolean', description: 'Спокойный режим (Calm ADHD).' },
+        assistant_name: { type: 'string', description: 'Имя ассистента ("default" — сброс).' },
         model_provider: {
           type: 'string',
           enum: ['gemini', 'openai', 'deepseek', 'anthropic', 'default'],
-          description: 'Провайдер модели (требует подключённого ключа и подтверждения; "default" для сброса).',
+          description: 'Провайдер (нужен ключ и confirm; "default" — сброс).',
         },
-        preferred_model: { type: 'string', description: 'Предпочтительная модель (или "default" для сброса).' },
-        max_steps: { type: 'integer', description: 'Лимит шагов рассуждения агента (4..16, или 0 для сброса).' },
-        temperature: { type: 'number', description: 'Температура генерации (0..1).' },
-        overload_shield_enabled: { type: 'boolean', description: 'Вкл/выкл СДВГ-щит от перегрузки.' },
-        overload_overdue_threshold: { type: 'integer', description: 'Порог просроченных задач для СДВГ-щита (1..30, по умолчанию 3).' },
-        overload_active_todo_threshold: { type: 'integer', description: 'Порог активных задач для СДВГ-щита (3..100, по умолчанию 12).' },
-        overload_night_start_hour: { type: 'integer', description: 'Час начала ночного окна СДВГ-щита (0..23, по умолчанию 21).' },
-        overload_night_end_hour: { type: 'integer', description: 'Час окончания ночного окна СДВГ-щита (0..23, по умолчанию 6).' },
-        focus_limit: { type: 'integer', description: 'Лимит задач в фокусе дня (1..10).' },
-        stale_after_days: { type: 'integer', description: 'Через сколько дней просрочки задача считается застрявшей (1..30, по умолчанию 2).' },
-        finance_alias_account: { type: 'string', description: 'Точное имя счёта для пользовательских алиасов.' },
-        finance_alias_patterns: { type: 'string', description: 'Синонимы/паттерны счёта через запятую (или "" для удаления алиасов счёта).' },
-        finance_default_currency: { type: 'string', description: 'Валюта ISO-4217 для назначения дефолтного счёта (EUR, RUB…).' },
-        finance_default_account: { type: 'string', description: 'Имя дефолтного счёта для finance_default_currency (или "" для сброса).' },
-        finance_reserve_eur: { type: 'number', description: 'Дополнительный целевой резерв в EUR (0 = без дополнительного резерва).' },
-        runway_daily_burn_override_eur: { type: 'number', description: 'Фиксированный дневной расход в EUR для runway (1..50000, или 0 для авто).' },
-        runway_min_daily_burn_eur: { type: 'number', description: 'Минимальный дневной burn в EUR (1..50000, или 0 для дефолта).' },
-        runway_seed_daily_burn_eur: { type: 'number', description: 'Стартовый дневной burn при отсутствии истории в EUR (1..50000, или 0 для дефолта).' },
-        runway_burn_window_days: { type: 'integer', description: 'Окно расчёта среднего расхода в днях (7..365, или 0 для дефолта).' },
-        runway_horizon_days: { type: 'integer', description: 'Фиксированный горизонт прогноза runway в днях (1..365, или 0 до конца месяца).' },
-        diary_sections: { type: 'string', description: 'Секции дневника через запятую (или "default" для сброса).' },
-        diary_include_tasks: { type: 'boolean', description: 'Включать ли выполненные задачи в дневник по умолчанию.' },
-        diary_header_template: { type: 'string', description: 'Заголовок шаблона дневника, поддерживает {date} и {weekday} (или "default").' },
-        quiet_hours_enabled: { type: 'boolean', description: 'Вкл/выкл тихие часы для проактивных доставок и рутин.' },
-        quiet_hours_start: { type: 'string', description: 'Начало тихих часов ЧЧ:ММ (например 23:00).' },
-        quiet_hours_end: { type: 'string', description: 'Окончание тихих часов ЧЧ:ММ (например 07:00).' },
+        preferred_model: { type: 'string', description: 'Модель ("default" — сброс).' },
+        max_steps: { type: 'integer', description: 'Лимит шагов (4..16; 0 — сброс).' },
+        temperature: { type: 'number', description: 'Температура (0..1).' },
+        overload_shield_enabled: { type: 'boolean', description: 'Вкл/выкл СДВГ-щит.' },
+        overload_overdue_threshold: { type: 'integer', description: 'Порог просрочки щита (1..30, дефолт 3).' },
+        overload_active_todo_threshold: { type: 'integer', description: 'Порог активных задач щита (3..100, дефолт 12).' },
+        overload_night_start_hour: { type: 'integer', description: 'Начало ночи щита, час (0..23, дефолт 21).' },
+        overload_night_end_hour: { type: 'integer', description: 'Конец ночи щита, час (0..23, дефолт 6).' },
+        focus_limit: { type: 'integer', description: 'Лимит фокуса дня (1..10).' },
+        stale_after_days: { type: 'integer', description: 'Дней до стагнации (1..30, дефолт 2).' },
+        finance_alias_account: { type: 'string', description: 'Точное имя счёта для алиасов.' },
+        finance_alias_patterns: { type: 'string', description: 'Алиасы через запятую ("" — удалить).' },
+        finance_default_currency: { type: 'string', description: 'Валюта ISO-4217 для дефолтного счёта.' },
+        finance_default_account: { type: 'string', description: 'Дефолтный счёт для валюты ("" — сброс).' },
+        finance_reserve_eur: { type: 'number', description: 'Целевой резерв, EUR (0 — без резерва).' },
+        runway_daily_burn_override_eur: { type: 'number', description: 'Фикс. burn, EUR (1..50000; 0 — авто).' },
+        runway_min_daily_burn_eur: { type: 'number', description: 'Мин. burn, EUR (1..50000; 0 — дефолт).' },
+        runway_seed_daily_burn_eur: { type: 'number', description: 'Стартовый burn, EUR (1..50000; 0 — дефолт).' },
+        runway_burn_window_days: { type: 'integer', description: 'Окно burn, дни (7..365; 0 — дефолт).' },
+        runway_horizon_days: { type: 'integer', description: 'Горизонт runway, дни (1..365; 0 — конец месяца).' },
+        diary_sections: { type: 'string', description: 'Секции дневника через запятую ("default" — сброс).' },
+        diary_include_tasks: { type: 'boolean', description: 'Включать выполненные задачи в дневник.' },
+        diary_header_template: { type: 'string', description: 'Заголовок дневника с {date}/{weekday} ("default").' },
+        quiet_hours_enabled: { type: 'boolean', description: 'Вкл/выкл тихие часы.' },
+        quiet_hours_start: { type: 'string', description: 'Начало тихих часов, ЧЧ:ММ.' },
+        quiet_hours_end: { type: 'string', description: 'Конец тихих часов, ЧЧ:ММ.' },
         morning_digest_enabled: { type: 'boolean', description: 'Вкл/выкл утренний дайджест.' },
-        morning_digest_window_minutes: { type: 'integer', description: 'Окно доставки утреннего дайджеста в минутах (15..720).' },
-        morning_digest_sections: { type: 'string', description: 'Секции дайджеста через запятую (focus, medications, finance, inbox, telemetry, coaching) или "all".' },
-        liability_warning_enabled: { type: 'boolean', description: 'Вкл/выкл предупреждения об обязательствах.' },
-        liability_warning_days: { type: 'integer', description: 'За сколько дней до платежа предупреждать (0..14, по умолчанию 3).' },
-        liability_review_enabled: { type: 'boolean', description: 'Вкл/выкл интерактивную проверку списаний после дайджеста.' },
-        medication_reminder_enabled: { type: 'boolean', description: 'Вкл/выкл напоминания о приёме лекарств.' },
-        medication_reminder_window_minutes: { type: 'integer', description: 'Окно доставки напоминаний о лекарствах в минутах (15..720).' },
-        nightly_consolidation_enabled: { type: 'boolean', description: 'Вкл/выкл ночную консолидацию памяти.' },
-        nightly_consolidation_hour: { type: 'integer', description: 'Час запуска ночной консолидации по локальному времени (0..23).' },
-        nightly_consolidation_note_limit: { type: 'integer', description: 'Лимит заметок за один проход ночной консолидации (5..100).' },
-        miniapp_tabs: { type: 'string', description: 'Порядок/состав вкладок Mini App через запятую (today, tasks, finances, notes, system; вкладка system сохраняется всегда) или "default".' },
-        miniapp_account_pattern: { type: 'string', description: 'Паттерн или имя счёта для кастомной темы/роли в Mini App.' },
-        miniapp_account_theme: { type: 'string', enum: ['primary', 'secondary', 'accent', 'neutral', 'default'], description: 'Цветовая тема карточки счёта в Mini App (или "default").' },
-        miniapp_account_short_name: { type: 'string', description: 'Короткое имя карточки счёта в Mini App (до 40 симв., или "default").' },
-        miniapp_account_role_label: { type: 'string', description: 'Подпись роли/назначения счёта в Mini App (до 80 симв., или "default" для удаления).' },
+        morning_digest_window_minutes: { type: 'integer', description: 'Окно дайджеста, минуты (15..720).' },
+        morning_digest_sections: { type: 'string', description: 'Секции (focus,medications,finance,inbox,telemetry,coaching) или "all".' },
+        liability_warning_enabled: { type: 'boolean', description: 'Вкл/выкл предупреждения о платежах.' },
+        liability_warning_days: { type: 'integer', description: 'Дней до платежа (0..14, дефолт 3).' },
+        liability_review_enabled: { type: 'boolean', description: 'Вкл/выкл проверку списаний после дайджеста.' },
+        medication_reminder_enabled: { type: 'boolean', description: 'Вкл/выкл напоминания о лекарствах.' },
+        medication_reminder_window_minutes: { type: 'integer', description: 'Окно лекарств, минуты (15..720).' },
+        nightly_consolidation_enabled: { type: 'boolean', description: 'Вкл/выкл ночную консолидацию.' },
+        nightly_consolidation_hour: { type: 'integer', description: 'Час ночной консолидации (0..23).' },
+        nightly_consolidation_note_limit: { type: 'integer', description: 'Лимит заметок консолидации (5..100).' },
+        miniapp_tabs: { type: 'string', description: 'Вкладки Mini App (today,tasks,finances,notes,system) или "default".' },
+        miniapp_account_pattern: { type: 'string', description: 'Паттерн/имя счёта Mini App.' },
+        miniapp_account_theme: { type: 'string', enum: ['primary', 'secondary', 'accent', 'neutral', 'default'], description: 'Тема карточки счёта ("default").' },
+        miniapp_account_short_name: { type: 'string', description: 'Короткое имя счёта (<=40 симв., "default").' },
+        miniapp_account_role_label: { type: 'string', description: 'Роль счёта (<=80 симв., "default" — удалить).' },
       },
       required: [],
     },
@@ -3047,12 +3182,12 @@ export const configTools: Tool[] = [
     effect: { kind: 'mutate' },
     confirmWhen: (args) => String(args.action ?? '').trim().toLowerCase() === 'reset',
     description:
-      'Откатывает последние изменения настроек на N шагов назад (action="rollback") или сбрасывает секцию/все переопределения к значениям по умолчанию (action="reset", требует подтверждения).',
+      'Откатить настройки на N шагов (rollback) или сбросить секцию к дефолту (reset, с confirm).',
     schema: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['rollback', 'reset'], description: 'rollback — откат, reset — сброс к дефолту.' },
-        steps: { type: 'integer', description: 'На сколько шагов откатить (1..10, для rollback).' },
+        action: { type: 'string', enum: ['rollback', 'reset'], description: 'rollback или reset.' },
+        steps: { type: 'integer', description: 'Шагов отката (1..10, для rollback).' },
         section: {
           type: 'string',
           enum: [
@@ -3067,7 +3202,7 @@ export const configTools: Tool[] = [
             'miniapp',
             'presets',
           ],
-          description: 'Какую секцию сбросить (для reset, по умолчанию all).',
+          description: 'Секция reset (дефолт all).',
         },
       },
       required: ['action'],
@@ -3088,25 +3223,25 @@ export const configTools: Tool[] = [
       return false;
     },
     description:
-      'Управляет кастомными регулярными рутинами: list, upsert (создать/обновить text, summary или ai — до 3 активных AI), pause, resume, delete (с подтверждением), preview (сухой предпросмотр без вызова LLM в фоне). AI с allow_writes требует подтверждения.',
+      'Регулярные рутины: list, upsert (text/summary/ai, до 3 активных AI), pause, resume, delete (confirm), preview. AI с allow_writes требует confirm.',
     schema: {
       type: 'object',
       properties: {
         action: { type: 'string', enum: ['list', 'upsert', 'pause', 'resume', 'delete', 'preview'] },
-        id: { type: 'string', description: 'Slug-идентификатор рутины латиницей.' },
-        name: { type: 'string', description: 'Понятное название рутины.' },
-        kind: { type: 'string', enum: ['text', 'summary', 'ai'], description: 'Тип: text (текстовый пинг, 0 токенов), summary (встроенная сводка, 0 токенов), ai (промпт агенту).' },
-        schedule: { type: 'string', enum: ['daily', 'weekly', 'monthly'], description: 'Периодичность запуска.' },
-        time: { type: 'string', description: 'Целевое время ЧЧ:ММ в таймзоне пользователя.' },
-        weekdays: { type: 'string', description: 'Для weekly: дни недели (например "пн, ср, пт", "будни", "выходные", "0,2,4").' },
-        day_of_month: { type: 'integer', description: 'Для monthly: день месяца (1..31).' },
-        window_minutes: { type: 'integer', description: 'Окно срабатывания в минутах (15..720, по умолчанию 180).' },
-        message: { type: 'string', description: 'Текст уведомления (для kind="text").' },
-        summary_kind: { type: 'string', enum: ['quick', 'balance', 'debts', 'tasks', 'meds', 'digest'], description: 'Вид сводки (для kind="summary").' },
-        prompt: { type: 'string', description: 'Промпт для агента (для kind="ai").' },
-        tool_access: { type: 'string', enum: ['read-only', 'allow_writes'], description: 'Права AI-рутины (по умолчанию read-only; allow_writes без destroy и требует подтверждения).' },
-        enabled: { type: 'boolean', description: 'Активна ли рутина (по умолчанию true).' },
-        respect_quiet_hours: { type: 'boolean', description: 'Откладывать ли при активных тихих часах (по умолчанию true).' },
+        id: { type: 'string', description: 'Slug-ID латиницей.' },
+        name: { type: 'string', description: 'Название.' },
+        kind: { type: 'string', enum: ['text', 'summary', 'ai'], description: 'text/summary (0 токенов) или ai.' },
+        schedule: { type: 'string', enum: ['daily', 'weekly', 'monthly'], description: 'Периодичность.' },
+        time: { type: 'string', description: 'Время ЧЧ:ММ.' },
+        weekdays: { type: 'string', description: 'Для weekly: "пн, ср", "будни", "выходные", "0,2,4".' },
+        day_of_month: { type: 'integer', description: 'Для monthly: день (1..31).' },
+        window_minutes: { type: 'integer', description: 'Окно, минуты (15..720, дефолт 180).' },
+        message: { type: 'string', description: 'Текст (kind="text").' },
+        summary_kind: { type: 'string', enum: ['quick', 'balance', 'debts', 'tasks', 'meds', 'digest'], description: 'Вид сводки (kind="summary").' },
+        prompt: { type: 'string', description: 'Промпт (kind="ai").' },
+        tool_access: { type: 'string', enum: ['read-only', 'allow_writes'], description: 'Права AI (дефолт read-only).' },
+        enabled: { type: 'boolean', description: 'Активна (дефолт true).' },
+        respect_quiet_hours: { type: 'boolean', description: 'Учитывать тихие часы (дефолт true).' },
       },
       required: ['action'],
     },
@@ -3118,14 +3253,14 @@ export const configTools: Tool[] = [
     isReadOnlyCall: (args) => String(args.action ?? '').trim().toLowerCase() === 'list',
     confirmWhen: (args) => String(args.action ?? '').trim().toLowerCase() === 'delete',
     description:
-      'Управляет именованными пресетами режимов (например «Отпуск», «Фокус-спринт»): list, save (сохранить текущие настройки как пресет), apply (применить пресет), delete (удалить, с подтверждением).',
+      'Пресеты режимов: list, save, apply, delete (confirm).',
     schema: {
       type: 'object',
       properties: {
         action: { type: 'string', enum: ['list', 'save', 'apply', 'delete'] },
-        id: { type: 'string', description: 'Идентификатор пресета латиницей.' },
-        name: { type: 'string', description: 'Название пресета.' },
-        description: { type: 'string', description: 'Краткое описание (для save).' },
+        id: { type: 'string', description: 'ID пресета латиницей.' },
+        name: { type: 'string', description: 'Название.' },
+        description: { type: 'string', description: 'Описание (save).' },
       },
       required: ['action'],
     },
@@ -3136,15 +3271,15 @@ export const configTools: Tool[] = [
     effect: { kind: 'mutate' },
     isReadOnlyCall: (args) => String(args.action ?? '').trim().toLowerCase() === 'list',
     description:
-      'Точечное управление постоянными правилами поведения (/learn): list (список с номерами), add (добавить), edit (изменить одно правило по номеру index или подстроке match), remove (удалить одно правило).',
+      'Правила поведения (/learn): list, add, edit (по index/match), remove.',
     schema: {
       type: 'object',
       properties: {
         action: { type: 'string', enum: ['list', 'add', 'edit', 'remove'] },
-        rule: { type: 'string', description: 'Текст правила (для add).' },
-        new_rule: { type: 'string', description: 'Новый текст правила (для edit).' },
-        index: { type: 'integer', description: 'Номер правила из списка, начиная с 1 (для edit/remove).' },
-        match: { type: 'string', description: 'Фрагмент текста правила (для edit/remove).' },
+        rule: { type: 'string', description: 'Текст правила (add).' },
+        new_rule: { type: 'string', description: 'Новый текст (edit).' },
+        index: { type: 'integer', description: 'Номер с 1 (edit/remove).' },
+        match: { type: 'string', description: 'Фрагмент текста (edit/remove).' },
       },
       required: ['action'],
     },
@@ -3154,18 +3289,33 @@ export const configTools: Tool[] = [
     name: 'manage_personas',
     effect: { kind: 'mutate' },
     isReadOnlyCall: (args) => String(args.action ?? '').trim().toLowerCase() === 'list',
-    confirmWhen: (args) => String(args.action ?? '').trim().toLowerCase() === 'delete',
+    confirmWhen: (args) => {
+      const act = String(args.action ?? '').trim().toLowerCase();
+      return act === 'delete' || act === 'reset';
+    },
     description:
-      'Управление стилями и кастомными персонами общения: list (встроенные 4 + кастомные), switch (переключить), upsert (создать или обновить свою персону), delete (удалить кастомную, с подтверждением).',
+      'Персоны общения: list, switch, upsert (базовой/кастомной), reset/delete (confirm).',
     schema: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['list', 'switch', 'upsert', 'delete'] },
-        id: { type: 'string', description: 'ID персоны (mentor, strategist, calm_partner, concise или свой slug).' },
-        name: { type: 'string', description: 'Отображаемое имя персоны.' },
-        description: { type: 'string', description: 'Краткое описание.' },
-        instructions: { type: 'string', description: 'Подробные инструкции стиля для промпта (для upsert).' },
-        activate: { type: 'boolean', description: 'Сразу переключиться на созданную персону (для upsert).' },
+        action: { type: 'string', enum: ['list', 'switch', 'upsert', 'reset', 'delete'] },
+        id: {
+          type: 'string',
+          description: 'ID персоны ("mentor" или slug латиницей).',
+        },
+        name: {
+          type: 'string',
+          description: 'Имя персоны.',
+        },
+        description: { type: 'string', description: 'Описание.' },
+        instructions: {
+          type: 'string',
+          description: 'Инструкции стиля (upsert).',
+        },
+        activate: {
+          type: 'boolean',
+          description: 'Сразу переключиться (upsert).',
+        },
       },
       required: ['action'],
     },
@@ -3179,21 +3329,21 @@ export const configTools: Tool[] = [
         String(args.action ?? '').trim().toLowerCase(),
       ),
     description:
-      'Полный цикл управления скиллами (все изменяющие действия требуют подтверждения): activate (включить черновик/отключённый), disable (поставить активный на паузу), reject (отклонить), update (обновить или создать ревизию своего скилла), toggle_builtin (включить/отключить встроенный .md-скилл).',
+      'Управление скиллами (все изменения с confirm): activate, disable, reject, update, toggle_builtin.',
     schema: {
       type: 'object',
       properties: {
         action: { type: 'string', enum: ['activate', 'disable', 'reject', 'update', 'toggle_builtin'] },
-        skill_id: { type: 'string', description: 'Числовой ID или ключ пользовательского скилла.' },
-        builtin_id: { type: 'string', description: 'ID встроенного .md-скилла (для toggle_builtin).' },
-        enabled: { type: 'boolean', description: 'true/false (для toggle_builtin).' },
-        key: { type: 'string', description: 'Ключ скилла в kebab-case (для update).' },
-        title: { type: 'string', description: 'Название скилла (для update).' },
-        when_to_use: { type: 'string', description: 'Когда применять (для update).' },
-        procedure: { type: 'string', description: 'Шаги процедуры (для update).' },
-        pitfalls: { type: 'string', description: 'Подводные камни (опционально, для update).' },
-        verification: { type: 'string', description: 'Проверка результата (опционально, для update).' },
-        activate_now: { type: 'boolean', description: 'Сразу активировать новую ревизию (для update).' },
+        skill_id: { type: 'string', description: 'ID или ключ скилла.' },
+        builtin_id: { type: 'string', description: 'ID .md-скилла (toggle_builtin).' },
+        enabled: { type: 'boolean', description: 'true/false (toggle_builtin).' },
+        key: { type: 'string', description: 'Ключ kebab-case (update).' },
+        title: { type: 'string', description: 'Название (update).' },
+        when_to_use: { type: 'string', description: 'Когда применять (update).' },
+        procedure: { type: 'string', description: 'Шаги процедуры (update).' },
+        pitfalls: { type: 'string', description: 'Подводные камни (update).' },
+        verification: { type: 'string', description: 'Проверка результата (update).' },
+        activate_now: { type: 'boolean', description: 'Активировать сразу (update).' },
       },
       required: ['action'],
     },
@@ -3205,7 +3355,7 @@ export const configTools: Tool[] = [
     isReadOnlyCall: (args) => String(args.action ?? '').trim().toLowerCase() === 'list',
     confirmWhen: (args) => String(args.action ?? '').trim().toLowerCase() === 'delete',
     description:
-      'Управление категориями и подкатегориями задач и финансовыми категориями: list, create, rename, delete (с подтверждением и безопасной отвязкой задач/операций без удаления данных).',
+      'Категории/подкатегории задач и фин. категории: list, create, rename, delete (confirm, без удаления данных).',
     schema: {
       type: 'object',
       properties: {
@@ -3213,13 +3363,13 @@ export const configTools: Tool[] = [
         action: { type: 'string', enum: ['list', 'create', 'rename', 'delete'] },
         category_id: { type: 'integer', description: 'ID категории.' },
         subcategory_id: { type: 'integer', description: 'ID подкатегории.' },
-        name: { type: 'string', description: 'Текущее или новое название категории/подкатегории.' },
-        new_name: { type: 'string', description: 'Новое название (для rename).' },
-        parent_category: { type: 'string', description: 'Название родительской категории задач (для task_subcategory).' },
-        parent_category_id: { type: 'integer', description: 'ID родительской категории задач.' },
-        kind: { type: 'string', enum: ['expense', 'income'], description: 'Тип финансовой категории (для fin_category).' },
-        color: { type: 'string', description: 'Цвет категории задач.' },
-        icon: { type: 'string', description: 'Иконка финансовой категории.' },
+        name: { type: 'string', description: 'Название.' },
+        new_name: { type: 'string', description: 'Новое название (rename).' },
+        parent_category: { type: 'string', description: 'Имя родительской категории.' },
+        parent_category_id: { type: 'integer', description: 'ID родительской категории.' },
+        kind: { type: 'string', enum: ['expense', 'income'], description: 'Тип (fin_category).' },
+        color: { type: 'string', description: 'Цвет категории.' },
+        icon: { type: 'string', description: 'Иконка.' },
       },
       required: ['target', 'action'],
     },
@@ -3233,14 +3383,14 @@ export const configTools: Tool[] = [
     confirmWhen: (args) =>
       ['update', 'delete'].includes(String(args.action ?? '').trim().toLowerCase()),
     description:
-      'Управление главами базы знаний (doc_chapters): list, read, update (с подтверждением), delete (с подтверждением). Глава 07_custom_instructions защищена от прямой перезаписи.',
+      'Главы doc_chapters: list, read, update (confirm), delete (confirm). 07_custom_instructions защищена.',
     schema: {
       type: 'object',
       properties: {
         action: { type: 'string', enum: ['list', 'read', 'update', 'delete'] },
-        slug: { type: 'string', description: 'Слаг главы (например 01_finances_and_debts).' },
-        title: { type: 'string', description: 'Заголовок главы (для update).' },
-        content: { type: 'string', description: 'Markdown-текст главы (для update).' },
+        slug: { type: 'string', description: 'Слаг главы.' },
+        title: { type: 'string', description: 'Заголовок (update).' },
+        content: { type: 'string', description: 'Markdown (update).' },
       },
       required: ['action'],
     },
@@ -3252,15 +3402,15 @@ export const configTools: Tool[] = [
     isReadOnlyCall: (args) => String(args.action ?? '').trim().toLowerCase() === 'list',
     confirmWhen: (args) => String(args.action ?? '').trim().toLowerCase() === 'delete',
     description:
-      'Управление бэклогом эволюции системы (идеи, баги, улучшения): list, add, resolve (pending/in_progress/shipped/rejected), delete (с подтверждением).',
+      'Бэклог эволюции: list, add, resolve, delete (confirm).',
     schema: {
       type: 'object',
       properties: {
         action: { type: 'string', enum: ['list', 'add', 'resolve', 'delete'] },
-        item_id: { type: 'integer', description: 'ID элемента бэклога (для resolve/delete).' },
+        item_id: { type: 'integer', description: 'ID элемента.' },
         category: { type: 'string', enum: ['feature', 'bug', 'improvement', 'idea'] },
-        title: { type: 'string', description: 'Заголовок (для add).' },
-        description: { type: 'string', description: 'Подробное описание (для add).' },
+        title: { type: 'string', description: 'Заголовок (add).' },
+        description: { type: 'string', description: 'Описание (add).' },
         priority: { type: 'string', enum: ['low', 'medium', 'high'] },
         status: { type: 'string', enum: ['pending', 'in_progress', 'shipped', 'rejected'] },
       },
@@ -3273,12 +3423,12 @@ export const configTools: Tool[] = [
     effect: { kind: 'mutate' },
     isReadOnlyCall: (args) => String(args.action ?? '').trim().toLowerCase() === 'status',
     description:
-      'Управление текущей сессией и режимом разговора (/talk): status, talk_on (опционально ttl_minutes 5..240), talk_off, reset_thread (сбросить контекст диалога, сохранив все данные в базе).',
+      'Сессия и /talk: status, talk_on (ttl_minutes 5..240), talk_off, reset_thread (сброс треда без потери данных в БД).',
     schema: {
       type: 'object',
       properties: {
         action: { type: 'string', enum: ['status', 'talk_on', 'talk_off', 'reset_thread'] },
-        ttl_minutes: { type: 'integer', description: 'Длительность режима /talk в минутах (5..240, по умолчанию 30).' },
+        ttl_minutes: { type: 'integer', description: 'Длительность /talk, минуты (5..240, дефолт 30).' },
       },
       required: ['action'],
     },

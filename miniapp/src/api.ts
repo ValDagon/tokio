@@ -879,6 +879,7 @@ export const DEFAULT_UI_CONFIG: UiConfig = {
     staleAfterDays: null,
     overloadShieldEnabled: true,
   },
+  builtinPersonas: ['mentor'],
   personas: [],
   summary: {
     activeRoutinesCount: 0,
@@ -890,6 +891,12 @@ export const DEFAULT_UI_CONFIG: UiConfig = {
 export async function fetchUiConfig(): Promise<UiConfig> {
   try {
     const raw = await request<Partial<UiConfig>>('/api/config/ui', { skipCache: true });
+    const rawBuiltinPersonas = Array.isArray(raw?.builtinPersonas)
+      ? raw.builtinPersonas
+          .filter((item): item is string => typeof item === 'string')
+          .map((item) => item.trim())
+          .filter(Boolean)
+      : [];
     return {
       brand: {
         ...DEFAULT_UI_CONFIG.brand,
@@ -923,6 +930,10 @@ export async function fetchUiConfig(): Promise<UiConfig> {
         staleAfterDays: raw?.adhd?.staleAfterDays ?? null,
         overloadShieldEnabled: raw?.adhd?.overloadShieldEnabled ?? true,
       },
+      builtinPersonas:
+        rawBuiltinPersonas.length > 0
+          ? rawBuiltinPersonas
+          : DEFAULT_UI_CONFIG.builtinPersonas,
       personas: Array.isArray(raw?.personas) ? raw.personas : [],
       summary: {
         activeRoutinesCount: raw?.summary?.activeRoutinesCount ?? 0,

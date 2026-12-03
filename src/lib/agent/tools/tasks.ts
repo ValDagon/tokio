@@ -360,11 +360,80 @@ async function listOpenRoots(ctx: ToolContext): Promise<TaskRow[]> {
   return tasks;
 }
 
-/** Поиск задачи по названию: точное совпадение без регистра, иначе подстрока. */
-function matchTask(tasks: readonly TaskRow[], query: string): TaskRow | null {
-  const needle = query.trim().toLowerCase();
-  if (!needle) return null;
-  return tasks.find((task) => task.title.toLowerCase().includes(needle)) ?? null;
+/** Поиск задачи по точному ID или названию с fail-closed проверкой неоднозначности. */
+function formatTaskCandidate(task: TaskRow, timeZone: string): string {
+  const parts: string[] = [`[#${task.id}] «${task.title}»`];
+  const remindAt = fromIso(task.remindAt);
+  const dueAt = fromIso(task.dueAt);
+  if (remindAt) {
+    parts.push(`⏰ ${shortDate(remindAt, timeZone)}`);
+  } else if (dueAt) {
+    parts.push(`📅 ${formatDate(dueAt, timeZone).slice(0, 5)}`);
+  }
+  return parts.join(' ');
+}
+
+function resolveTaskTarget(
+  tasks: readonly TaskRow[],
+  target: { taskId?: number; query: string | null },
+  timeZone: string,
+): { ok: true; task: TaskRow } | { ok: false; outcome: ToolOutcome } {
+  if (target.taskId !== undefined) {
+    const exact = tasks.find((task) => task.id === target.taskId);
+    if (!exact) {
+      return { ok: false, outcome: fail(`Не нашёл открытую задачу с ID #${target.taskId}.`) };
+    }
+    return { ok: true, task: exact };
+  }
+
+  const query = target.query?.trim() ?? '';
+  const needle = query.toLowerCase();
+  if (!needle) {
+    return { ok: false, outcome: fail('Укажите задачу (query).') };
+  }
+
+  const exactMatches = tasks.filter((task) => task.title.trim().toLowerCase() === needle);
+  if (exactMatches.length === 1) return { ok: true, task: exactMatches[0]! };
+  if (exactMatches.length > 1) {
+    const list = exactMatches.map((task) => formatTaskCandidate(task, timeZone)).join('; ');
+    return {
+      ok: false,
+      outcome: fail(`Найдено несколько задач по запросу «${query}»: ${list}. Повторите вызов с точным task_id.`),
+    };
+  }
+
+  const partialMatches = tasks.filter((task) => task.title.toLowerCase().includes(needle));
+  if (partialMatches.length === 0) {
+    return { ok: false, outcome: fail(`Не нашёл открытую задачу, похожую на «${query}».`) };
+  }
+  if (partialMatches.length === 1) return { ok: true, task: partialMatches[0]! };
+
+  const list = partialMatches.map((task) => formatTaskCandidate(task, timeZone)).join('; ');
+  return {
+    ok: false,
+    outcome: fail(`Найдено несколько задач по запросу «${query}»: ${list}. Повторите вызов с точным task_id.`),
+  };
+}
+
+export function parseOptionalPositiveId(
+  raw: unknown,
+  field: string,
+): { ok: true; value?: number } | { ok: false; outcome: ToolOutcome } {
+  if (raw === undefined || raw === null) return { ok: true, value: undefined };
+  if (typeof raw === 'string' && raw.trim() === '') return { ok: true, value: undefined };
+  if (typeof raw === 'number') {
+    if (Number.isSafeInteger(raw) && raw > 0) return { ok: true, value: raw };
+    return { ok: false, outcome: fail(`${field} должен быть положительным целым числом.`) };
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (/^\d+$/.test(trimmed)) {
+      const parsed = Number(trimmed);
+      if (Number.isSafeInteger(parsed) && parsed > 0) return { ok: true, value: parsed };
+    }
+    return { ok: false, outcome: fail(`${field} должен быть положительным целым числом.`) };
+  }
+  return { ok: false, outcome: fail(`${field} должен быть положительным целым числом.`) };
 }
 
 // ---------------------------------------------------------------------------
@@ -643,17 +712,20 @@ async function addTasksBatch(args: ToolArgs, ctx: ToolContext): Promise<ToolOutc
  * следующую итерацию.
  */
 async function completeTaskTool(args: ToolArgs, ctx: ToolContext): Promise<ToolOutcome> {
+  const idRes = parseOptionalPositiveId(args.task_id, 'task_id');
+  if (!idRes.ok) return idRes.outcome;
   const query = asText(args.query);
-  if (!query) return fail('Укажите задачу (query).');
+  if (idRes.value === undefined && !query) return fail('Укажите задачу (query).');
 
   try {
     // Паритет с upstream: ищем среди ВСЕХ открытых задач (включая шаги), свежие сверху.
     const tasks = await listTasks(ctx.userId, { status: 'todo', limit: 500 });
-    const matched = matchTask(tasks, query);
-    if (!matched) return fail(`Не нашёл открытую задачу, похожую на «${query}».`);
+    const resolved = resolveTaskTarget(tasks, { taskId: idRes.value, query }, ctx.timezone);
+    if (!resolved.ok) return resolved.outcome;
+    const matched = resolved.task;
 
     const result = await completeTask(ctx.userId, matched.id);
-    if (!result.completed) return fail(`Не нашёл открытую задачу, похожую на «${query}».`);
+    if (!result.completed) return fail(`Не нашёл открытую задачу, похожую на «${query ?? `#${matched.id}`}».`);
 
     const next = result.nextTask;
     const nextPart = next
@@ -763,8 +835,12 @@ async function listTasksTool(args: ToolArgs, ctx: ToolContext): Promise<ToolOutc
       const sub = steps > 0 ? ` (${steps} шагов)` : '';
       const rec = task.recurrence ? ` 🔁 ${recurrenceRu(task.recurrence)}` : '';
       const remindAt = fromIso(task.remindAt);
+      const dueAt = fromIso(task.dueAt);
       const remind = remindAt ? ` ⏰ ${shortDate(remindAt, ctx.timezone)}` : '';
-      lines.push(`• ${task.title}${cat}${rec}${remind}${sub}`);
+      const dueShort = dueAt ? formatDate(dueAt, ctx.timezone).slice(0, 5) : '';
+      const remindShort = remindAt ? formatDate(remindAt, ctx.timezone).slice(0, 5) : '';
+      const due = dueAt && (!remindAt || dueShort !== remindShort) ? ` 📅 ${dueShort}` : '';
+      lines.push(`• ${task.title}${cat}${rec}${remind}${due}${sub} [#${task.id}]`);
     }
 
     return {
@@ -798,8 +874,10 @@ async function listTasksTool(args: ToolArgs, ctx: ToolContext): Promise<ToolOutc
  * Пустой набор изменений → `ok:false` (паритет с upstream).
  */
 async function updateTaskTool(args: ToolArgs, ctx: ToolContext): Promise<ToolOutcome> {
+  const idRes = parseOptionalPositiveId(args.task_id, 'task_id');
+  if (!idRes.ok) return idRes.outcome;
   const query = asText(args.query);
-  if (!query) return fail('Укажите задачу (query).');
+  if (idRes.value === undefined && !query) return fail('Укажите задачу (query).');
 
   const newTitle = args.new_title === undefined ? null : asText(args.new_title);
   const reminder = readReminder(args, ctx);
@@ -811,8 +889,9 @@ async function updateTaskTool(args: ToolArgs, ctx: ToolContext): Promise<ToolOut
 
   try {
     const roots = await listOpenRoots(ctx);
-    const task = matchTask(roots, query);
-    if (!task) return fail(`Не нашёл открытую задачу, похожую на «${query}».`);
+    const resolved = resolveTaskTarget(roots, { taskId: idRes.value, query }, ctx.timezone);
+    if (!resolved.ok) return resolved.outcome;
+    const task = resolved.task;
 
     const patch: Parameters<typeof updateTask>[2] = {};
     const changes: string[] = [];
@@ -918,7 +997,7 @@ async function updateTaskTool(args: ToolArgs, ctx: ToolContext): Promise<ToolOut
     }
 
     const updated = await updateTask(ctx.userId, task.id, patch);
-    if (!updated) return fail(`Не нашёл открытую задачу, похожую на «${query}».`);
+    if (!updated) return fail(`Не нашёл открытую задачу, похожую на «${query ?? `#${task.id}`}».`);
 
     const titleUsed = newTitle ?? task.title;
     return {
@@ -947,13 +1026,16 @@ async function updateTaskTool(args: ToolArgs, ctx: ToolContext): Promise<ToolOut
 
 /** Мягкое удаление задачи в корзину (30 дней). */
 async function deleteTaskTool(args: ToolArgs, ctx: ToolContext): Promise<ToolOutcome> {
+  const idRes = parseOptionalPositiveId(args.task_id, 'task_id');
+  if (!idRes.ok) return idRes.outcome;
   const query = asText(args.query);
-  if (!query) return fail('Укажите задачу (query).');
+  if (idRes.value === undefined && !query) return fail('Укажите задачу (query).');
 
   try {
     const roots = await listOpenRoots(ctx);
-    const task = matchTask(roots, query);
-    if (!task) return fail(`Не нашёл открытую задачу, похожую на «${query}».`);
+    const resolved = resolveTaskTarget(roots, { taskId: idRes.value, query }, ctx.timezone);
+    if (!resolved.ok) return resolved.outcome;
+    const task = resolved.task;
 
     const deleted = await softDeleteTask(ctx.userId, task.id);
     if (!deleted) return fail(`Не удалось удалить задачу «${task.title}».`);
@@ -1072,32 +1154,31 @@ export const tasksTools: Tool[] = [
     name: 'set_reminder',
     effect: { kind: 'create' },
     description:
-      'Ставит точное напоминание в Telegram: задача с датой и (опционально) повтором. Время — ISO-8601 или смещение в минутах.',
+      'Напоминание в Telegram (ISO-8601 или смещение в минутах, опц. повтор).',
     schema: {
       type: 'object',
       properties: {
-        title: { type: 'string', description: 'О чём напомнить, например «Позвонить маме».' },
+        title: { type: 'string', description: 'Текст напоминания.' },
         remind_at: {
           type: 'string',
-          description:
-            'Когда напомнить: ISO-8601 «2026-03-16T09:00:00+01:00» или «2026-03-16 09:00» (локальное время).',
+          description: 'ISO-8601 или «YYYY-MM-DD HH:MM» (локальное время).',
         },
         remind_in_minutes: {
           type: 'integer',
-          description: 'Смещение в минутах от текущего момента (например 60).',
+          description: 'Через N минут.',
         },
         recurrence: {
           type: 'object',
-          description: 'Правило повтора: {"freq":"daily|weekly|monthly|yearly","interval":N}.',
+          description: '{"freq":"daily|weekly|monthly|yearly","interval":N}.',
         },
-        notes: { type: 'string', description: 'Детали к напоминанию.' },
+        notes: { type: 'string', description: 'Детали.' },
         category_name: {
           type: 'string',
-          description: 'Категория («Быт», «Работа», …); неизвестная — задача без категории.',
+          description: 'Категория.',
         },
         subcategory_name: {
           type: 'string',
-          description: 'Подкатегория («YouTube», «Гигиена и уборка», «Питание», …).',
+          description: 'Подкатегория.',
         },
       },
       required: ['title'],
@@ -1108,34 +1189,34 @@ export const tasksTools: Tool[] = [
     name: 'add_task',
     effect: { kind: 'create' },
     description:
-      'Добавляет задачу в список дел: категория, подкатегория, шаги, заметки, напоминание, срок и повтор.',
+      'Добавить задачу (категория, подкатегория, шаги, заметки, напоминание, срок, повтор).',
     schema: {
       type: 'object',
       properties: {
-        title: { type: 'string', description: 'Название задачи.' },
+        title: { type: 'string', description: 'Название.' },
         category_name: {
           type: 'string',
-          description: 'Категория («Работа», «Быт», «Хобби», …); неизвестная — без категории.',
+          description: 'Категория.',
         },
         subcategory_name: {
           type: 'string',
-          description: 'Подкатегория («YouTube», «Церковь», «Гигиена и уборка», «Питание», …); может сама определить категорию.',
+          description: 'Подкатегория.',
         },
         steps: {
           type: 'array',
           items: { type: 'string' },
-          description: 'Короткие атомарные шаги (до 15 минут каждый).',
+          description: 'Шаги (<=15 мин).',
         },
-        notes: { type: 'string', description: 'Дополнительные заметки к задаче.' },
-        remind_at: { type: 'string', description: 'Время напоминания ISO-8601.' },
-        due_at: { type: 'string', description: 'Срок выполнения ISO-8601.' },
+        notes: { type: 'string', description: 'Заметки.' },
+        remind_at: { type: 'string', description: 'Напоминание ISO-8601.' },
+        due_at: { type: 'string', description: 'Срок ISO-8601.' },
         recurrence: {
           type: 'object',
-          description: 'Правило повтора: {"freq":"daily|weekly|monthly|yearly","interval":N}.',
+          description: '{"freq":"daily|weekly|monthly|yearly","interval":N}.',
         },
         remind_in_minutes: {
           type: 'integer',
-          description: 'Смещение в минутах от текущего момента для таймера.',
+          description: 'Через N минут.',
         },
       },
       required: ['title'],
@@ -1145,27 +1226,25 @@ export const tasksTools: Tool[] = [
   {
     name: 'add_tasks_batch',
     effect: { kind: 'create', bulk: true },
-    description:
-      'Добавляет сразу несколько задач за один раз (импорт списка дел или напоминаний со скриншота).',
+    description: 'Добавить несколько задач списком за один вызов.',
     schema: {
       type: 'object',
       properties: {
         tasks: {
           type: 'array',
-          description:
-            'Список задач: {title, category_name?, subcategory_name?, notes?, remind_at?, due_at?, recurrence?}.',
+          description: 'Список задач.',
           items: {
             type: 'object',
             properties: {
-              title: { type: 'string', description: 'Название задачи (обязательно).' },
-              category_name: { type: 'string', description: 'Категория задачи.' },
-              subcategory_name: { type: 'string', description: 'Подкатегория задачи.' },
-              notes: { type: 'string', description: 'Детали задачи.' },
-              remind_at: { type: 'string', description: 'Время напоминания ISO-8601.' },
-              due_at: { type: 'string', description: 'Срок выполнения ISO-8601.' },
+              title: { type: 'string', description: 'Название (обяз.).' },
+              category_name: { type: 'string', description: 'Категория.' },
+              subcategory_name: { type: 'string', description: 'Подкатегория.' },
+              notes: { type: 'string', description: 'Детали.' },
+              remind_at: { type: 'string', description: 'Напоминание ISO-8601.' },
+              due_at: { type: 'string', description: 'Срок ISO-8601.' },
               recurrence: {
                 type: 'object',
-                description: 'Правило повтора: {"freq":"daily|weekly|monthly|yearly"}.',
+                description: '{"freq":"daily|weekly|monthly|yearly"}.',
               },
             },
             required: ['title'],
@@ -1180,13 +1259,14 @@ export const tasksTools: Tool[] = [
     name: 'complete_task',
     effect: { kind: 'mutate' },
     description:
-      'Отмечает задачу выполненной по названию или фрагменту. При повторе создаёт следующую итерацию.',
+      'Отметить задачу выполненной (для повторяющейся создаст следующую).',
     schema: {
       type: 'object',
       properties: {
-        query: { type: 'string', description: 'Название задачи или его часть.' },
+        task_id: { type: 'number', description: 'Точный ID задачи из списка.' },
+        query: { type: 'string', description: 'Название или фрагмент (если без task_id).' },
       },
-      required: ['query'],
+      required: [],
     },
     run: completeTaskTool,
   },
@@ -1194,14 +1274,14 @@ export const tasksTools: Tool[] = [
     name: 'list_tasks',
     effect: { kind: 'read' },
     description:
-      'Показывает актуальные незавершённые задачи с категорией, повтором, ближайшим напоминанием и числом шагов.',
+      'Открытые задачи с категорией, повтором, напоминанием и шагами.',
     schema: {
       type: 'object',
       properties: {
-        category_name: { type: 'string', description: 'Фильтр по категории (без учёта регистра).' },
+        category_name: { type: 'string', description: 'Фильтр по категории.' },
         subcategory_name: {
           type: 'string',
-          description: 'Фильтр по подкатегории (без учёта регистра и с алиасами).',
+          description: 'Фильтр по подкатегории.',
         },
       },
       required: [],
@@ -1212,55 +1292,56 @@ export const tasksTools: Tool[] = [
     name: 'update_task',
     effect: { kind: 'mutate' },
     description:
-      'Обновляет или переносит задачу: название, напоминание/срок, категорию, подкатегорию, заметку, повтор.',
+      'Обновить/перенести задачу (название, время, срок, категорию, заметку, повтор).',
     schema: {
       type: 'object',
       properties: {
-        query: { type: 'string', description: 'Название существующей задачи или его часть.' },
-        new_title: { type: 'string', description: 'Новое название задачи.' },
-        remind_at: { type: 'string', description: 'Новое время напоминания ISO-8601.' },
+        task_id: { type: 'number', description: 'Точный ID задачи из списка.' },
+        query: { type: 'string', description: 'Название или фрагмент (если без task_id).' },
+        new_title: { type: 'string', description: 'Новое название.' },
+        remind_at: { type: 'string', description: 'Напоминание ISO-8601.' },
         remind_in_minutes: {
           type: 'integer',
-          description: 'Перенос на N минут от текущего момента.',
+          description: 'Перенос на N минут.',
         },
-        due_at: { type: 'string', description: 'Новый срок выполнения ISO-8601.' },
-        category_name: { type: 'string', description: 'Новая категория.' },
+        due_at: { type: 'string', description: 'Срок ISO-8601.' },
+        category_name: { type: 'string', description: 'Категория.' },
         subcategory_name: {
           type: 'string',
-          description: 'Новая подкатегория (пустая строка — очистить).',
+          description: 'Подкатегория ("" — очистить).',
         },
-        notes: { type: 'string', description: 'Новая заметка (пустая строка — очистить).' },
+        notes: { type: 'string', description: 'Заметка ("" — очистить).' },
         recurrence: {
           type: 'object',
-          description: 'Правило повтора или строка «none» для отключения.',
+          description: 'Правило повтора или "none".',
         },
       },
-      required: ['query'],
+      required: [],
     },
     run: updateTaskTool,
   },
   {
     name: 'delete_task',
     effect: { kind: 'destroy', recovery: 'trash' },
-    description: 'Удаляет задачу в корзину (хранится 30 дней, можно восстановить).',
+    description: 'Удалить задачу в корзину (хранится 30 дней).',
     schema: {
       type: 'object',
       properties: {
-        query: { type: 'string', description: 'Название задачи или его часть.' },
+        task_id: { type: 'number', description: 'Точный ID задачи из списка.' },
+        query: { type: 'string', description: 'Название или фрагмент (если без task_id).' },
       },
-      required: ['query'],
+      required: [],
     },
     run: deleteTaskTool,
   },
   {
     name: 'auto_detect_tasks',
     effect: { kind: 'mutate' },
-    description:
-      'Анализирует рассказ о совершённом действии и закрывает соответствующую открытую задачу (с повторами).',
+    description: 'Найти и закрыть выполненную по рассказу задачу.',
     schema: {
       type: 'object',
       properties: {
-        action_text: { type: 'string', description: 'Текст о выполненном действии.' },
+        action_text: { type: 'string', description: 'Текст о действии.' },
       },
       required: ['action_text'],
     },

@@ -229,6 +229,18 @@ describe('routeMessage: инбокс', () => {
     expect(isForwarded(msg('x', { forward_date: 1 }))).toBe(true);
     expect(isForwarded(msg('x', { forward_from_chat: { id: 1 } }))).toBe(true);
   });
+
+  it('медиасообщение (видео/аудио) с caption без text/photo/document не теряется молча', async () => {
+    const seen: IngestContext[] = [];
+    setTextIngestHandler(async (ctx) => {
+      seen.push(ctx);
+    });
+
+    await routeMessage(msg(null, { caption: 'Запиши задачу купить батарейки' }));
+
+    expect(seen).toHaveLength(1);
+    expect(seen[0]?.text).toBe('Запиши задачу купить батарейки');
+  });
 });
 
 // ---------------------------------------------------------------------------

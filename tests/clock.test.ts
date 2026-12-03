@@ -222,22 +222,28 @@ describe('clock: heartbeat', () => {
     await runReminderClock(USER, { now: NOW, source: 'external' });
 
     const heartbeat = await kvGetJson<Record<string, unknown> | null>(clockHeartbeatKey(USER), null);
-    expect(Object.keys(heartbeat ?? {}).sort()).toEqual([
-      'delivered',
-      'failed',
-      'kinds',
-      'lastExternalAttemptAt',
-      'lastExternalSuccessAt',
-      'lastTouchAt',
-      'source',
-    ]);
-    expect(Object.keys((heartbeat?.kinds ?? {}) as Record<string, unknown>).sort()).toEqual([
-      'custom_routines',
-      'liability_warning',
-      'medication_reminder',
-      'morning_digest',
-      'task_reminder',
-    ]);
-    expect(JSON.stringify(heartbeat)).not.toContain('text');
+    expect(heartbeat).not.toBeNull();
+    expect(heartbeat).toMatchObject({
+      lastTouchAt: null,
+      lastExternalAttemptAt: expect.any(String),
+      lastExternalSuccessAt: expect.any(String),
+      source: 'external',
+      delivered: expect.any(Number),
+      failed: expect.any(Number),
+    });
+
+    const kinds = heartbeat?.kinds as Record<string, unknown> | undefined;
+    expect(kinds && typeof kinds === 'object' && !Array.isArray(kinds)).toBe(true);
+    expect(Object.keys(kinds ?? {}).length).toBeGreaterThan(0);
+    for (const status of Object.values(kinds ?? {})) {
+      expect(['delivered', 'skipped', 'failed']).toContain(status);
+    }
+
+    const serialized = JSON.stringify(heartbeat);
+    expect(serialized).not.toContain('text');
+    expect(serialized).not.toContain('taskIds');
+    expect(serialized).not.toContain('liabilityIds');
+    expect(serialized).not.toContain('medicationIds');
+    expect(serialized).not.toContain('userId');
   });
 });

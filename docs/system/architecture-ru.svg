@@ -119,7 +119,7 @@
   <!-- ==================== BLOCK 2: CORE IN ISOLATE ==================== -->
   <rect x="470" y="152" width="435" height="638" rx="18" fill="url(#indigoGrad)" stroke="#818CF8" stroke-width="1.8" />
   <text x="492" y="188" class="sans" font-size="20" font-weight="700" fill="#A5B4FC">
-    2. Ядро сервера (91 TS-модуль)
+    2. Ядро сервера (92 TS-модуля)
   </text>
 
   <!-- Card 2A: Routing & RPC -->
@@ -177,7 +177,7 @@
     🤖 Движок агента (<tspan class="mono" font-size="13.5" fill="#FCD34D">runAgent</tspan>)
   </text>
   <text x="986" y="254" class="sans" font-size="13" fill="#E2E8F0">
-    60 инструментов + runtime .md-скиллы (list_skills / read_skill / draft_skill)
+    75 инструментов + runtime .md-скиллы (list_skills / read_skill / draft_skill)
   </text>
   <text x="986" y="278" class="sans" font-size="12.5" fill="#94A3B8">
     Мягкий дедлайн 26 с · Защита Write-Gate (подтверждение опасных действий в kv)

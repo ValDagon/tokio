@@ -1,4 +1,4 @@
-import type { Task } from './types';
+import type { PersonaPreset, Task, UiConfigCustomPersona } from './types';
 import { getActiveLocale, LOCALE_BCP47, translate, type LocaleCode } from './i18n/core';
 
 export function formatTaskDate(
@@ -561,6 +561,97 @@ export function matchesAccountThemePattern(accountName: string, pattern: string)
     .map((part) => part.trim().toLowerCase())
     .filter(Boolean)
     .some((token) => lowerName.includes(token));
+}
+
+const BUILTIN_PERSONA_I18N_KEYS: Record<string, { titleKey: string; descKey: string }> = {
+  mentor: { titleKey: 'personas.mentorTitle', descKey: 'personas.mentorDesc' },
+  strategist: { titleKey: 'personas.strategistTitle', descKey: 'personas.strategistDesc' },
+  calm_partner: { titleKey: 'personas.calmPartnerTitle', descKey: 'personas.calmPartnerDesc' },
+  concise: { titleKey: 'personas.conciseTitle', descKey: 'personas.conciseDesc' },
+};
+
+function cleanPersonaDescription(rawDescription: string, id: string, name: string): string {
+  const desc = rawDescription.trim();
+  if (!desc) return '';
+  const lowerDesc = desc.toLowerCase();
+  if (lowerDesc === id.trim().toLowerCase()) return '';
+  if (name.trim() && lowerDesc === name.trim().toLowerCase()) return '';
+  return desc;
+}
+
+/**
+ * Resolves the active persona preset list from overlay built-in IDs and user custom/override personas.
+ */
+export function resolvePersonaPresets(
+  builtinPersonas: readonly string[] | undefined,
+  customPersonas: readonly UiConfigCustomPersona[] | undefined,
+  t: (key: string) => string
+): PersonaPreset[] {
+  const dedupedBuiltins: string[] = [];
+  const builtinIds = new Set<string>();
+  for (const rawId of builtinPersonas ?? []) {
+    const id = typeof rawId === 'string' ? rawId.trim() : '';
+    if (!id || builtinIds.has(id)) continue;
+    builtinIds.add(id);
+    dedupedBuiltins.push(id);
+  }
+  if (dedupedBuiltins.length === 0) {
+    dedupedBuiltins.push('mentor');
+    builtinIds.add('mentor');
+  }
+
+  const customMap = new Map<string, UiConfigCustomPersona>();
+  for (const p of customPersonas ?? []) {
+    if (p && typeof p.id === 'string' && p.id.trim()) {
+      customMap.set(p.id.trim(), p);
+    }
+  }
+
+  const resolvedBuiltins: PersonaPreset[] = dedupedBuiltins.map((id) => {
+    const metaKeys = BUILTIN_PERSONA_I18N_KEYS[id];
+    const localizedTitle = metaKeys ? t(metaKeys.titleKey) : id;
+    const localizedDesc = metaKeys ? t(metaKeys.descKey) : '';
+    const override = customMap.get(id);
+
+    if (override) {
+      const overrideName = override.name.trim();
+      const title =
+        overrideName && overrideName.toLowerCase() !== id.toLowerCase()
+          ? overrideName
+          : localizedTitle;
+      const desc =
+        cleanPersonaDescription(override.description, id, overrideName) ||
+        override.instructions.trim() ||
+        localizedDesc;
+      return {
+        id,
+        title,
+        desc,
+        isCustomized: true,
+      };
+    }
+
+    return {
+      id,
+      title: localizedTitle,
+      desc: localizedDesc,
+    };
+  });
+
+  const customList: PersonaPreset[] = [];
+  for (const p of customPersonas ?? []) {
+    const id = typeof p?.id === 'string' ? p.id.trim() : '';
+    if (!id || builtinIds.has(id)) continue;
+    const name = p.name.trim();
+    customList.push({
+      id,
+      title: name || id,
+      desc: cleanPersonaDescription(p.description, id, name) || p.instructions.trim(),
+      isCustom: true,
+    });
+  }
+
+  return [...resolvedBuiltins, ...customList];
 }
 
 

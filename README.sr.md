@@ -8,7 +8,7 @@
 [![SQLite](https://img.shields.io/badge/SQLite-24%20Tables-003B57.svg)](src/lib/db/tables.ts)
 [![Mini App](https://img.shields.io/badge/Mini%20App-React%2019-61DAFB.svg)](miniapp/)
 [![Locales](https://img.shields.io/badge/i18n-EN%20%7C%20RU%20%7C%20SR%20%7C%20JA-informational.svg)](locales/)
-[![Tests](https://img.shields.io/badge/tests-2179%20%2B%2057%20passed-brightgreen.svg)](tests/)
+[![Tests](https://img.shields.io/badge/tests-2223%20%2B%2062%20passed-brightgreen.svg)](tests/)
 
 **Tokio** je open-source jezgro ličnog AI asistenta nativno projektovano za **Telegram Serverless** (`tgcloud.ai`). Izvršava se u potpunosti unutar V8 izolata nad ugrađenom SQLite bazom od 24 tabele, uključuje **React 19 Telegram Mini App** sa 5 kartica, podržava **4 jezika od samog početka** (`EN`, `RU`, `SR-Latn`, `JA`) i razdvaja neutralnu mehaniku jezgra od lične konfiguracije putem **deklarativnih overlay paketa nivoa 1**.
 
@@ -39,7 +39,7 @@ Detalje o izvršnom okruženju i modulima potražite u [`docs/system/ARCHITECTUR
 - **Deklarativni overlay nivoa 1 i runtime veštine**: privatni promptovi, stilovi komunikacije, runtime `skills/*.md`, alijasi računa, feature flag-ovi i Mini App teme ostaju izolovani u `.gitignore` fascikli `overlay/` ili u `OVERLAY_DIR`. Pogledajte [`example/README.sr.md`](example/README.sr.md).
 - **Podrška za 4 jezika (`EN`, `RU`, `SR-Latn`, `JA`)**: Lokalizovani odgovori bota, tastature, čarobnjak za početak rada, promptovi, Mini App interfejs i početni demo podaci (`locales/*.json` + `miniapp/src/i18n/`).
 - **75 nativnih alata za agenta**: Zadaci i kalendarski događaji (`item_type: 'task' | 'event'`), multivalutne finansije i liste obaveza, beleške i graf znanja, lekovi, procena runway-a, trijaža prijemnog sandučeta, dnevnik, runtime veštine (`list_skills`, `read_skill`, `draft_skill`) i korpa za vraćanje obrisanog.
-- **Deterministički finansijski parser i poništavanje**: Prepoznaje troškove, prihode, prenose i stanja računa iz teksta, glasovnih poruka (STT) i fotografija priznanica/stanja sa brzim poništavanjem jednim klikom ili komandom `/undo`.
+- **Deterministički finansijski parser, Vision-first mediji i `#id` ugovor**: Prepoznaje troškove, prihode, prenose i stanja iz teksta, glasovnih poruka (STT) i fotografija/snimaka ekrana u Vision-first toku (`vision.ts` → `formatVisionAgentContext`), razlikuje duplikate fail-closed po `#id`, štiti brisanje humanizovanim potvrdama bez curenja internih imena alata (`noRawToolNames`) i nudi brzo poništavanje jednim klikom ili komandom `/undo`.
 - **Pure-TS ChaCha20-Poly1305 BYOK enkripcija**: Bez nativnih C++ zavisnosti; korisnici mogu dodati sopstveni šifrovani Gemini API ključ uz opcione limite potrošnje i otvoreni ili zatvoreni režim pristupa.
 - **Troslojna zaštita od curenja podataka**: `overlay/` i `.forbidden-strings.local` su u `.gitignore`, `.githooks/pre-push` + `scripts/check-leaks.mjs` skeniraju fajlove i git istoriju, a GitHub Actions pokreće `gitleaks` i proveru curenja pri svakom push-u i PR-u.
 
@@ -71,8 +71,12 @@ Bez kreiranja privatnih fajlova, Tokio automatski kompajlira [`example/overlay/`
 ```bash
 npm run check:leaks
 npm run typecheck
-npm test
+npm test               # Deterministički Vitest testovi nivoa 1
 npm run build
+
+# Opciono: Layer 2 AI Evals (17 core slučajeva + opcioni overlay slučajevi putem OVERLAY_DIR; živi runAgent() + :memory: SQLite; odvojeno od deploy provera)
+npm run eval:dry       # Offline provera strukture
+npm run eval           # Živi LLM eval sa noRawToolNames proverom (zahteva API ključ)
 
 cd miniapp
 npm run lint

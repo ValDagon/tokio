@@ -618,7 +618,7 @@ describe('list_tasks', () => {
     const outcome = await run('list_tasks', {});
     expect(outcome.ok).toBe(true);
     expect(outcome.content).toBe(
-      'Ваши актуальные дела:\n• Купить молоко [Быт] 🔁 ежедневно ⏰ 16.03 09:00 (2 шагов)',
+      `Ваши актуальные дела:\n• Купить молоко [Быт] 🔁 ежедневно ⏰ 16.03 09:00 (2 шагов) [#${root.id}]`,
     );
 
     const data = outcome.data as ListData;
@@ -1093,5 +1093,88 @@ describe('подкатегории задач (subcategory_name, алиасы, �
     const clearedData = cleared.data as { subcategory_id: number | null; changes: string[] };
     expect(clearedData.subcategory_id).toBeNull();
     expect(clearedData.changes).toEqual(['подкатегория: —']);
+  });
+});
+
+describe('идентификаторы [#id] и защита от неоднозначности дублей', () => {
+  it('list_tasks включает [#<id>] и дату due_at, если срок задан', async () => {
+    const task = await createTask(USER_A, {
+      title: 'Подать заявку на новый загран',
+      dueAt: '2026-04-20T12:00:00.000Z',
+    });
+
+    const outcome = await run('list_tasks', {});
+    expect(outcome.ok).toBe(true);
+    expect(outcome.content).toContain(`[#${task.id}]`);
+    expect(outcome.content).toMatch(/20\.04|2026-04-20/);
+  });
+
+  it('update_task и delete_task без task_id падают fail-closed на дублях и перечисляют кандидатов [#<id>]', async () => {
+    const t1 = await createTask(USER_A, {
+      title: 'Подать заявку на новый загран',
+      dueAt: '2026-04-10T10:00:00.000Z',
+    });
+    const t2 = await createTask(USER_A, {
+      title: 'Подать заявку на новый загран',
+      dueAt: '2026-04-20T10:00:00.000Z',
+    });
+
+    const upd = await run('update_task', { query: 'загран', notes: 'уточнение' });
+    expect(upd.ok).toBe(false);
+    expect(upd.content).toContain(`[#${t1.id}]`);
+    expect(upd.content).toContain(`[#${t2.id}]`);
+
+    const del = await run('delete_task', { query: 'загран' });
+    expect(del.ok).toBe(false);
+    expect(del.content).toContain(`[#${t1.id}]`);
+    expect(del.content).toContain(`[#${t2.id}]`);
+
+    const after = await listTasks(USER_A, { status: 'todo' });
+    expect(after).toHaveLength(2);
+    expect(after.every((t) => t.notes === null)).toBe(true);
+  });
+
+  it('update_task и delete_task с task_id меняют и удаляют только указанный ID', async () => {
+    const t1 = await createTask(USER_A, {
+      title: 'Подать заявку на новый загран',
+      dueAt: '2026-04-10T10:00:00.000Z',
+    });
+    const t2 = await createTask(USER_A, {
+      title: 'Подать заявку на новый загран',
+      dueAt: '2026-04-20T10:00:00.000Z',
+    });
+
+    const upd = await run('update_task', { task_id: t1.id, notes: 'приоритет' });
+    expect(upd.ok).toBe(true);
+
+    const del = await run('delete_task', { task_id: t2.id });
+    expect(del.ok).toBe(true);
+
+    const remaining = await listTasks(USER_A, { status: 'todo' });
+    expect(remaining).toHaveLength(1);
+    expect(remaining[0]?.id).toBe(t1.id);
+    expect(remaining[0]?.notes).toBe('приоритет');
+  });
+
+  it('update_task и delete_task отвергают дробные/нецелые task_id (1.5, "1.5", "1,5") без изменения #1', async () => {
+    const t1 = await createTask(USER_A, { title: 'Задача номер один' });
+    expect(t1.id).toBe(1);
+
+    const updFloat = await run('update_task', { task_id: 1.5, notes: 'взлом' });
+    expect(updFloat.ok).toBe(false);
+
+    const updComma = await run('update_task', { task_id: '1,5', notes: 'взлом' });
+    expect(updComma.ok).toBe(false);
+
+    const delStrFloat = await run('delete_task', { task_id: '1.5' });
+    expect(delStrFloat.ok).toBe(false);
+
+    const delZero = await run('delete_task', { task_id: 0 });
+    expect(delZero.ok).toBe(false);
+
+    const tasks = await listTasks(USER_A, { status: 'todo' });
+    expect(tasks).toHaveLength(1);
+    expect(tasks[0]?.id).toBe(1);
+    expect(tasks[0]?.notes).toBeNull();
   });
 });

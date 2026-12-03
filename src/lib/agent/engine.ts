@@ -42,6 +42,7 @@ import {
   readAgentTurnState,
   startTurnTrace,
   writeLastModelFailure,
+  type PendingConfirmationCall,
   type TurnDeadlineCause,
   type TurnTracePatch,
 } from '../dal/misc.js';
@@ -421,14 +422,158 @@ export function confirmationObservation(name: string): string {
  * должен получать русский вопрос. Аргументы печатаются как есть, кроме самого
  * `confirm`, — по ним видно, что именно будет удалено.
  */
+const TOOL_LABELS: Readonly<Record<string, Record<LocaleCode, string>>> = {
+  delete_task: { ru: 'удаление задачи', en: 'delete task', sr: 'brisanje zadatka', ja: 'タスクの削除' },
+  delete_note: { ru: 'удаление заметки', en: 'delete note', sr: 'brisanje beleške', ja: 'メモの削除' },
+  delete_liability: {
+    ru: 'удаление обязательства',
+    en: 'delete liability',
+    sr: 'brisanje obaveze',
+    ja: '支払いの削除',
+  },
+  delete_account: { ru: 'удаление счёта', en: 'delete account', sr: 'brisanje računa', ja: '口座の削除' },
+  delete_medication: {
+    ru: 'удаление препарата',
+    en: 'delete medication',
+    sr: 'brisanje leka',
+    ja: '薬の削除',
+  },
+  delete_transaction: {
+    ru: 'удаление операции',
+    en: 'delete transaction',
+    sr: 'brisanje transakcije',
+    ja: '取引の削除',
+  },
+  delete_budget: { ru: 'удаление бюджета', en: 'delete budget', sr: 'brisanje budžeta', ja: '予算の削除' },
+  clear_trash: { ru: 'очистка корзины', en: 'empty trash', sr: 'pražnjenje korpe', ja: 'ゴミ箱を空にする' },
+  reset_finance_history: {
+    ru: 'сброс финансовой истории',
+    en: 'reset finance history',
+    sr: 'reset finansijske istorije',
+    ja: '取引履歴のリセット',
+  },
+  reset_or_rollback_settings: {
+    ru: 'сброс настроек',
+    en: 'reset settings',
+    sr: 'reset podešavanja',
+    ja: '設定のリセット',
+  },
+  update_settings: {
+    ru: 'изменение настроек',
+    en: 'update settings',
+    sr: 'izmena podešavanja',
+    ja: '設定の更新',
+  },
+  manage_routines: {
+    ru: 'управление рутинами',
+    en: 'manage routines',
+    sr: 'upravljanje rutinama',
+    ja: 'ルーティンの管理',
+  },
+  manage_presets: {
+    ru: 'управление пресетами',
+    en: 'manage presets',
+    sr: 'upravljanje presetima',
+    ja: 'プリセットの管理',
+  },
+  manage_rules: {
+    ru: 'управление правилами',
+    en: 'manage rules',
+    sr: 'upravljanje pravilima',
+    ja: 'ルールの管理',
+  },
+  manage_personas: {
+    ru: 'управление стилями',
+    en: 'manage styles',
+    sr: 'upravljanje stilovima',
+    ja: 'スタイルの管理',
+  },
+  manage_skills: {
+    ru: 'управление скиллами',
+    en: 'manage skills',
+    sr: 'upravljanje veštinama',
+    ja: 'スキルの管理',
+  },
+  manage_categories: {
+    ru: 'управление категориями',
+    en: 'manage categories',
+    sr: 'upravljanje kategorijama',
+    ja: 'カテゴリの管理',
+  },
+  manage_docs: {
+    ru: 'управление базой знаний',
+    en: 'manage knowledge docs',
+    sr: 'upravljanje bazom znanja',
+    ja: 'ドキュメントの管理',
+  },
+  manage_backlog: {
+    ru: 'управление бэклогом',
+    en: 'manage backlog',
+    sr: 'upravljanje backlogom',
+    ja: 'バックログの管理',
+  },
+  manage_session: {
+    ru: 'управление сессией',
+    en: 'manage session',
+    sr: 'upravljanje sesijom',
+    ja: 'セッションの管理',
+  },
+  add_tasks_batch: {
+    ru: 'добавление списка задач',
+    en: 'add tasks batch',
+    sr: 'dodavanje liste zadataka',
+    ja: 'タスクの一括追加',
+  },
+  restore_from_trash: {
+    ru: 'восстановление из корзины',
+    en: 'restore from trash',
+    sr: 'vraćanje iz korpe',
+    ja: 'ゴミ箱から復元',
+  },
+};
+
+const FALLBACK_ACTION_LABEL: Record<LocaleCode, string> = {
+  ru: 'действие',
+  en: 'action',
+  sr: 'radnja',
+  ja: '操作',
+};
+
+export function humanizeToolName(name: string, locale?: LocaleCode | null): string {
+  const loc = normalizeLocale(locale, 'ru');
+  const entry = TOOL_LABELS[name];
+  if (entry) return entry[loc];
+  return FALLBACK_ACTION_LABEL[loc];
+}
+
+function pickConfirmTarget(...candidates: unknown[]): string {
+  for (const raw of candidates) {
+    if (typeof raw === 'string') {
+      const trimmed = raw.trim();
+      if (trimmed) return trimmed;
+    } else if (typeof raw === 'number' && Number.isFinite(raw)) {
+      return String(raw);
+    }
+  }
+  return '';
+}
+
 function formatConfigConfirmDetail(name: string, args: Record<string, unknown>): string | null {
   if (name === 'update_settings') {
     const parts: string[] = [];
     if (args.model_provider !== undefined) {
-      parts.push(`провайдер → ${String(args.model_provider ?? 'по умолчанию')}`);
+      const providerLabel =
+        typeof args.model_provider === 'string' && args.model_provider.trim()
+          ? args.model_provider.trim()
+          : 'по умолчанию';
+      parts.push(`провайдер → ${providerLabel}`);
     }
     if (args.preferred_model !== undefined) {
-      parts.push(`модель → ${String(args.preferred_model ?? 'по умолчанию')}`);
+      const modelLabel =
+        typeof args.preferred_model === 'string' && args.preferred_model.trim()
+          ? args.preferred_model.trim()
+          : 'по умолчанию';
+      parts.push(`модель → ${modelLabel}`);
     }
     return parts.length > 0 ? ` (${parts.join(', ')})` : null;
   }
@@ -437,18 +582,18 @@ function formatConfigConfirmDetail(name: string, args: Record<string, unknown>):
     return ` (сброс настроек: ${section})`;
   }
   if (name === 'manage_skills') {
-    const action = String(args.action ?? '').trim();
-    const target = args.skill_id ?? args.builtin_id ?? args.key ?? '';
-    return action ? ` (${action}${target ? `: ${String(target)}` : ''})` : null;
+    const action = typeof args.action === 'string' ? args.action.trim() : '';
+    const target = pickConfirmTarget(args.skill_id, args.builtin_id, args.key);
+    return action ? ` (${action}${target ? `: ${target}` : ''})` : null;
   }
   if (name === 'manage_routines') {
-    const action = String(args.action ?? '').trim();
-    const target = args.name ?? args.id ?? '';
+    const action = typeof args.action === 'string' ? args.action.trim() : '';
+    const target = pickConfirmTarget(args.name, args.id);
     const access =
-      String(args.tool_access ?? '').trim().toLowerCase() === 'allow_writes'
+      typeof args.tool_access === 'string' && args.tool_access.trim().toLowerCase() === 'allow_writes'
         ? ', права записи allow_writes (без destroy)'
         : '';
-    return action ? ` (${action}${target ? `: ${String(target)}` : ''}${access})` : null;
+    return action ? ` (${action}${target ? `: ${target}` : ''}${access})` : null;
   }
   if (
     name === 'manage_presets' ||
@@ -457,9 +602,16 @@ function formatConfigConfirmDetail(name: string, args: Record<string, unknown>):
     name === 'manage_backlog' ||
     name === 'manage_categories'
   ) {
-    const action = String(args.action ?? '').trim();
-    const target = args.id ?? args.slug ?? args.name ?? args.item_id ?? args.category_id ?? args.target ?? '';
-    return action ? ` (${action}${target ? `: ${String(target)}` : ''})` : null;
+    const action = typeof args.action === 'string' ? args.action.trim() : '';
+    const target = pickConfirmTarget(
+      args.id,
+      args.slug,
+      args.name,
+      args.item_id,
+      args.category_id,
+      args.target,
+    );
+    return action ? ` (${action}${target ? `: ${target}` : ''})` : null;
   }
   return null;
 }
@@ -469,11 +621,100 @@ export function confirmationPrompt(
   args: Record<string, unknown>,
   locale?: LocaleCode | null,
 ): string {
-  const payload = { ...args };
-  delete payload.confirm;
+  const payload = withoutConfirm(args);
   const customDetail = formatConfigConfirmDetail(name, payload);
-  const detail = customDetail ?? (Object.keys(payload).length > 0 ? ` ${JSON.stringify(payload)}` : '');
-  return t(locale, 'agent.confirm_prompt', { name, detail });
+  const extracted = customDetail ? '' : extractConfirmLabel(payload);
+  const detail = customDetail ?? (extracted ? `: ${extracted}` : '');
+  return t(locale, 'agent.confirm_prompt', {
+    name: humanizeToolName(name, locale),
+    detail,
+  });
+}
+
+function isTrashDestroy(tool: Tool | null): boolean {
+  return tool?.effect.kind === 'destroy' && tool.effect.recovery === 'trash';
+}
+
+function formatIdTarget(value: unknown): string | null {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? `#${value}` : null;
+  }
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    return trimmed ? `#${trimmed}` : null;
+  }
+  return null;
+}
+
+function truncateTrashLabel(label: string, maxLen = 80): string {
+  if (label.length <= maxLen) return label;
+  return `${label.slice(0, maxLen - 3)}...`;
+}
+
+function extractConfirmLabel(payload: Record<string, unknown>): string {
+  for (const key of [
+    'query',
+    'title',
+    'name',
+    'liability_name',
+    'account_name',
+    'medication_name',
+    'category_name',
+    'new_name',
+  ]) {
+    const val = payload[key];
+    if (typeof val === 'string' && val.trim()) {
+      return truncateTrashLabel(val.trim(), 80);
+    }
+  }
+  for (const idKey of [
+    'task_id',
+    'note_id',
+    'account_id',
+    'liability_id',
+    'medication_id',
+    'budget_id',
+    'transaction_id',
+    'id',
+  ]) {
+    const formatted = formatIdTarget(payload[idKey]);
+    if (formatted !== null) return truncateTrashLabel(formatted, 80);
+  }
+  return '';
+}
+
+function formatTrashTarget(call: PendingConfirmationCall, locale?: LocaleCode | null): string {
+  const action = humanizeToolName(call.name, locale);
+  const label = extractConfirmLabel(withoutConfirm(call.args));
+  return label ? `${action}: ${label}` : action;
+}
+
+function formatTrashTargets(
+  batch: readonly PendingConfirmationCall[],
+  locale?: LocaleCode | null,
+): string {
+  const preview = batch.slice(0, 5).map((call) => formatTrashTarget(call, locale));
+  const rest = batch.length - preview.length;
+  return rest > 0 ? `${preview.join(', ')} (+${rest})` : preview.join(', ');
+}
+
+export function batchTrashConfirmationPrompt(
+  batch: readonly PendingConfirmationCall[],
+  locale?: LocaleCode | null,
+): string {
+  return t(locale, 'agent.confirm_batch_trash', {
+    count: batch.length,
+    targets: formatTrashTargets(batch, locale),
+  });
+}
+
+export function nextTrashConfirmationPrompt(
+  batch: readonly PendingConfirmationCall[],
+  locale?: LocaleCode | null,
+): string {
+  return t(locale, 'agent.confirm_next_trash', {
+    targets: formatTrashTargets(batch, locale),
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -766,7 +1007,10 @@ function deadlineReply(
   if (writes.length > 0) {
     const shown = writes
       .slice(0, 3)
-      .map((step) => `• ${truncate((step.observation ?? step.action?.name ?? '').trim(), 120)}`);
+      .map((step) => {
+        const fallback = step.action ? humanizeToolName(step.action.name, locale) : '';
+        return `• ${truncate((step.observation ?? fallback).trim(), 120)}`;
+      });
     parts.push(`${t(locale, 'agent.deadline_done_header')}\n${shown.join('\n')}`);
     if (writes.length > shown.length) {
       parts.push(t(locale, 'agent.deadline_more', { count: writes.length - shown.length }));
@@ -1068,19 +1312,44 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
       stored = dropUnfinishedTail(stored);
     }
     // «Да» исполняет движок, а не модель, — но только если тулза всё ещё есть в
-    // текущем списке и всё ещё требует подтверждения. Иначе право сгорает: тред
-    // мог переехать в другой тулсет (read-only ход, удалённая тулза).
-    const confirmationTool = turnState.confirmation
-      ? (tools.find((tool) => tool.name === normalizeToolName(turnState.confirmation!.name)) ?? null)
+    // текущем списке и всё ещё требует подтверждения (или это отложенный батч
+    // удаления в корзину). Иначе право сгорает: тред мог переехать в другой
+    // тулсет (read-only ход, удалённая тулза).
+    const rawConfirmation = turnState.confirmation;
+    const rawBatch =
+      rawConfirmation?.batch && rawConfirmation.batch.length > 0 ? rawConfirmation.batch : null;
+    const validatedBatch = rawBatch
+      ? rawBatch.map((item): PendingConfirmationCall | null => {
+          const tool =
+            tools.find((candidate) => candidate.name === normalizeToolName(item.name)) ?? null;
+          if (!tool) return null;
+          const cleanArgs = withoutConfirm(item.args);
+          if (!needsConfirmation(tool, cleanArgs) && !isTrashDestroy(tool)) return null;
+          return { name: tool.name, args: cleanArgs };
+        })
       : null;
+    const validBatch =
+      validatedBatch && validatedBatch.every((item): item is PendingConfirmationCall => item !== null)
+        ? validatedBatch
+        : null;
+    const confirmationTool =
+      rawConfirmation && !rawBatch
+        ? (tools.find((tool) => tool.name === normalizeToolName(rawConfirmation.name)) ?? null)
+        : null;
     const pendingConfirm =
       !isBackground &&
-      turnState.confirmation &&
-      confirmationTool &&
-      needsConfirmation(confirmationTool, withoutConfirm(turnState.confirmation.args)) &&
+      rawConfirmation &&
       !staleThread &&
-      isAffirmativeReply(text)
-        ? { name: confirmationTool.name, args: withoutConfirm(turnState.confirmation.args) }
+      isAffirmativeReply(text) &&
+      (rawBatch
+        ? validBatch !== null
+        : Boolean(
+            confirmationTool &&
+              needsConfirmation(confirmationTool, withoutConfirm(rawConfirmation.args)),
+          ))
+        ? rawBatch && validBatch
+          ? { name: validBatch[0]!.name, args: validBatch[0]!.args, batch: validBatch }
+          : { name: confirmationTool!.name, args: withoutConfirm(rawConfirmation.args) }
         : null;
     /** Просроченное (или потерявшее право) подтверждение встретило «да». */
     let staleYes = false;
@@ -1156,9 +1425,15 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
     let healed = false;
     let iteration = 0;
     let totalToolCalls = 0;
+    let trashDestroyCount = 0;
     let lastTurnSignature: string | null = null;
     let consecutiveSameTurn = 0;
-    let pendingConfirmation: { name: string; args: Record<string, unknown> } | null = null;
+    let pendingConfirmation: {
+      name: string;
+      args: Record<string, unknown>;
+      batch?: readonly PendingConfirmationCall[];
+      isNextTrash?: boolean;
+    } | null = null;
     /** Хвост причины отказа модели — уходит в журнал вместе с `llm_error`. */
     let llmErrorDetail: string | null = null;
     /** Дедлайн уже сработал: синтез и инструменты после него не зовутся. */
@@ -1231,43 +1506,58 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
     };
 
     if (pendingConfirm) {
-      // «Да» исполняет движок: ровно тот вызов (имя + аргументы), который видел
+      // «Да» исполняет движок: ровно тот вызов (или batch вызовов), который видел
       // владелец. Модель к решению не допускается — иначе она может подменить
       // инструмент или аргументы, а «да» относится к показанному вопросу.
       // Парность вызова и наблюдения сохраняется, поэтому `sanitizeThread` её
       // не «починит» синтезированным успехом.
-      const args = { ...pendingConfirm.args, confirm: true };
-      const call: ThreadToolCall = {
-        id: `call_confirm_${clock()}`,
-        name: pendingConfirm.name,
-        args,
-      };
-      working.push({ role: 'assistant', content: '', meta: toolCallsMeta([call]) });
-      await notifyProgress({ stage: 'tool', step: 1, tool: pendingConfirm.name });
-      await traceTurn({ stage: 'tool', tool: pendingConfirm.name });
-      const outcome = await runTool(pendingConfirm.name, args, ctx, tools);
-      if (outcome.ok) {
+      const replayItems: readonly PendingConfirmationCall[] =
+        pendingConfirm.batch && pendingConfirm.batch.length > 0
+          ? pendingConfirm.batch
+          : [{ name: pendingConfirm.name, args: pendingConfirm.args }];
+      const replayBaseId = `call_confirm_${clock()}`;
+      const replayCalls: ThreadToolCall[] = replayItems.map((item, idx) => ({
+        id: replayItems.length === 1 ? replayBaseId : `${replayBaseId}_${idx + 1}`,
+        name: item.name,
+        args: { ...item.args, confirm: true },
+      }));
+      working.push({ role: 'assistant', content: '', meta: toolCallsMeta(replayCalls) });
+      let allReplayOk = true;
+      for (const call of replayCalls) {
+        const args = call.args ?? {};
+        await notifyProgress({ stage: 'tool', step: 1, tool: call.name });
+        await traceTurn({ stage: 'tool', tool: call.name });
+        const outcome = await runTool(call.name, args, ctx, tools);
+        const replayedTool = tools.find((tool) => tool.name === call.name) ?? null;
+        if (outcome.ok && isTrashDestroy(replayedTool)) {
+          trashDestroyCount += 1;
+        }
+        if (!outcome.ok) allReplayOk = false;
+        if (outcome.unexpected === true) unexpectedTools.add(call.name);
+        const observation = toolObservation(outcome, call.name);
+        working.push({
+          role: 'user',
+          content: observation.content,
+          meta: observationMeta({ id: call.id, name: call.name, ok: observation.ok }),
+        });
+        steps.push({
+          index: steps.length,
+          thought: null,
+          action: { name: call.name, args },
+          observation: observation.content,
+          ok: observation.ok,
+          data: outcome.data,
+        });
+        totalToolCalls += 1;
+      }
+      if (allReplayOk) {
         // Подпись хода: повтор того же вызова моделью ниже считается повтором,
         // а не первым вызовом, и вторая исполненная тулза невозможна.
-        lastTurnSignature = turnCallSignature([{ name: call.name, args }]);
+        lastTurnSignature = turnCallSignature(
+          replayCalls.map((call) => ({ name: call.name, args: call.args ?? {} })),
+        );
         consecutiveSameTurn = 1;
       }
-      if (outcome.unexpected === true) unexpectedTools.add(pendingConfirm.name);
-      const observation = toolObservation(outcome, pendingConfirm.name);
-      working.push({
-        role: 'user',
-        content: observation.content,
-        meta: observationMeta({ id: call.id, name: call.name, ok: observation.ok }),
-      });
-      steps.push({
-        index: steps.length,
-        thought: null,
-        action: { name: call.name, args },
-        observation: observation.content,
-        ok: observation.ok,
-        data: outcome.data,
-      });
-      totalToolCalls += 1;
       // Подтверждение одноразовое: исполненное или отказавшее — оно больше не
       // ждёт ответа. Дальше модель видит результат и отвечает словами.
       await patchAgentTurnState(userId, { confirmation: null });
@@ -1363,6 +1653,7 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
         focus: null,
         tools: toolSummaries(tools),
         compactToolCatalog: toolSpecs.length > 0,
+        includeToolCatalog: toolSpecs.length === 0,
         maxSteps,
         now,
         executiveOverload,
@@ -1488,7 +1779,53 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
           totalToolCalls += 1;
         };
 
+        // Внутри LLM-циклов confirm: true от модели для isTrashDestroy никогда не
+        // доверяется: подтверждённый батч/следующее удаление исполняется только
+        // детерминированно до while-цикла после явного «да» владельца.
+        const trashCalls = calls.filter((call) => {
+          const validName = normalizeToolName(call.name);
+          const target = tools.find((tool) => tool.name === validName) ?? null;
+          return isTrashDestroy(target);
+        });
+        const bulkTrashTriggered =
+          trashCalls.length >= 2 ||
+          (trashCalls.length >= 1 && trashDestroyCount >= 1);
+
         let i = 0;
+        if (!isBackground && bulkTrashTriggered) {
+          const batch: PendingConfirmationCall[] = trashCalls.map((c) => ({
+            name: normalizeToolName(c.name) || c.name,
+            args: withoutConfirm(c.args ?? {}),
+          }));
+          for (const call of calls) {
+            const validName = normalizeToolName(call.name);
+            const target = tools.find((tool) => tool.name === validName) ?? null;
+            const observation = isTrashDestroy(target)
+              ? confirmationObservation(call.name)
+              : 'Не выполнено: требуется подтверждение массового удаления.';
+            working.push({
+              role: 'user',
+              content: observation,
+              meta: observationMeta({ id: call.id, name: call.name, ok: false }),
+            });
+            steps.push({
+              index: steps.length,
+              thought: answer || null,
+              action: { name: call.name, args: call.args ?? {} },
+              observation,
+              ok: false,
+            });
+            totalToolCalls += 1;
+          }
+          pendingConfirmation = {
+            name: batch[0]!.name,
+            args: batch[0]!.args,
+            batch,
+            isNextTrash: trashDestroyCount >= 1,
+          };
+          i = calls.length;
+        }
+
         while (i < calls.length) {
           // Действия после дедлайна не выполняем, но парность сохраняем: на каждый
           // невыполненный вызов пишем честное наблюдение с ok: false. Иначе
@@ -1541,7 +1878,8 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
           // Гардрейл: деструктивное действие без явного «да» не выполняется —
           // прогон останавливается и спрашивает пользователя (в фоне — сразу отказ, confirm:true игнорируется).
           const confirmCheckArgs = isBackground ? withoutConfirm(args) : args;
-          if (needsConfirmation(target, confirmCheckArgs)) {
+          const seqTrashBlocked = isTrashDestroy(target) && trashDestroyCount >= 1;
+          if (needsConfirmation(target, confirmCheckArgs) || seqTrashBlocked) {
             if (isBackground) {
               recordOutcome(call, {
                 ok: false,
@@ -1564,7 +1902,14 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
               ok: false,
             });
             totalToolCalls += 1;
-            pendingConfirmation = { name: call.name, args };
+            pendingConfirmation = seqTrashBlocked
+              ? {
+                  name: validName || call.name,
+                  args,
+                  batch: [{ name: validName || call.name, args: withoutConfirm(args) }],
+                  isNextTrash: true,
+                }
+              : { name: call.name, args };
             break;
           }
 
@@ -1579,6 +1924,9 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
                 unexpected: true,
                 content: `Имя инструмента не распознано: «${call.name || 'пусто'}». Доступные инструменты: ${available}.`,
               };
+          if (outcome.ok && isTrashDestroy(target)) {
+            trashDestroyCount += 1;
+          }
           recordOutcome(call, outcome);
         }
 
@@ -1590,7 +1938,12 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
 
         if (pendingConfirmation) {
           stopReason = 'confirm';
-          reply = confirmationPrompt(pendingConfirmation.name, pendingConfirmation.args, profile.locale);
+          reply =
+            pendingConfirmation.batch && pendingConfirmation.batch.length > 0
+              ? pendingConfirmation.isNextTrash
+                ? nextTrashConfirmationPrompt(pendingConfirmation.batch, profile.locale)
+                : batchTrashConfirmationPrompt(pendingConfirmation.batch, profile.locale)
+              : confirmationPrompt(pendingConfirmation.name, pendingConfirmation.args, profile.locale);
           // Метка в `meta`: вопрос — не финальный ответ, иначе срез незакрытого
           // хвоста принял бы его за закрытую просьбу.
           working.push({
@@ -1607,6 +1960,9 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
                 name: pendingConfirmation.name,
                 args: withoutConfirm(pendingConfirmation.args),
                 createdAt: new Date(clock()).toISOString(),
+                ...(pendingConfirmation.batch && pendingConfirmation.batch.length > 0
+                  ? { batch: pendingConfirmation.batch }
+                  : {}),
               },
             },
             clock(),
@@ -1667,7 +2023,8 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
       const available = tools.map((tool) => tool.name).join(', ') || '—';
       const target = tools.find((tool) => tool.name === name) ?? null;
       const confirmCheckArgs = isBackground ? withoutConfirm(args) : args;
-      if (needsConfirmation(target, confirmCheckArgs)) {
+      const seqTrashBlocked = isTrashDestroy(target) && trashDestroyCount >= 1;
+      if (needsConfirmation(target, confirmCheckArgs) || seqTrashBlocked) {
         if (isBackground) {
           const observation =
             'Не выполнено: в фоновой рутине запрещены действия, требующие подтверждения пользователя.';
@@ -1702,7 +2059,12 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
         });
         totalToolCalls += 1;
         stopReason = 'confirm';
-        reply = confirmationPrompt(call.name, args, profile.locale);
+        const seqBatch = seqTrashBlocked
+          ? [{ name: name || call.name, args: withoutConfirm(args) }]
+          : undefined;
+        reply = seqBatch
+          ? nextTrashConfirmationPrompt(seqBatch, profile.locale)
+          : confirmationPrompt(call.name, args, profile.locale);
         working.push({
           role: 'assistant',
           content: reply,
@@ -1717,6 +2079,7 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
               name: call.name,
               args: withoutConfirm(args),
               createdAt: new Date(clock()).toISOString(),
+              ...(seqBatch ? { batch: seqBatch } : {}),
             },
           },
           clock(),
@@ -1735,6 +2098,9 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
             unexpected: true,
             content: `Имя инструмента не распознано: «${rawName || 'пусто'}». Доступные инструменты: ${available}.`,
           };
+      if (outcome.ok && isTrashDestroy(target)) {
+        trashDestroyCount += 1;
+      }
       if (outcome.unexpected === true) unexpectedTools.add(call.name);
       const observation = toolObservation(outcome, call.name);
 
@@ -1777,6 +2143,7 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
           focus: null,
           tools: toolSummaries(tools),
           compactToolCatalog: toolSpecs.length > 0,
+          includeToolCatalog: toolSpecs.length === 0,
           maxSteps,
           now,
           executiveOverload,

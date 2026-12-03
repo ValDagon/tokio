@@ -477,6 +477,7 @@
     "activeConfigDefaultBadge": "Podrazumevano",
     "activeConfigDefaultHint": "Aktivna su podrazumevana podešavanja. Zamolite asistenta u četu da podesi presete, ADHD štit, tihe sate ili redovne rutine.",
     "customPersonaBadge": "Prilagođeno",
+    "customizedPersonaBadge": "Izmenjeno",
     "presetsSectionLabel": "Brza promena preseta",
     "presetAppliedToast": "Preset \"{{name}}\" je primenjen",
     "routinesSectionLabel": "Redovne rutine",
@@ -637,33 +638,18 @@
     "telemetry": "Pokretanja: {{runs}} · Pregleda: {{views}}"
   },
   "personas": {
-    "mentorTitle": "Mirni partner",
-    "mentorDesc": "Podrška bez pritiska i osećaja krivice, podela na jednostavne korake od 2 minuta.",
-    "mentorInstruction": "Komuniciraj kao pažljiv i smiren mentor. Bez pritiska, krivice i toksične žurbe. Pomozi da se rastereti glava, podeli zastrašujuće poslove na korake od 2 minuta i sačuvaj emocionalnu ravnotežu.",
+    "mentorTitle": "Mentor i partner",
+    "mentorDesc": "Adaptivna podrška bez pritiska: kratko u rutini, strateški pri odlukama i pažljivo kod preopterećenja.",
     "strategistTitle": "Strateg i analitičar",
     "strategistDesc": "Struktura, brojke, kompromisi i planiranje u skladu sa resursima.",
-    "strategistInstruction": "Komuniciraj kao jasan strateg: struktura, činjenice, prioriteti i planovi provereni prema resursima.",
-    "calmPartnerTitle": "Nežan kouč",
+    "calmPartnerTitle": "Smireni partner",
     "calmPartnerDesc": "Miran dijalog na ravnopravnoj osnovi, čuvanje fokusa i energije.",
-    "calmPartnerInstruction": "Komuniciraj kao smiren kouč-partner, smanjujući kognitivno opterećenje i čuvajući energiju.",
     "conciseTitle": "Sažeto i konkretno",
-    "conciseDesc": "Minimum reči, samo suština, konkretni koraci bez suvišnog uvoda.",
-    "conciseInstruction": "Odgovaraj maksimalno kratko, jasno i strukturisano bez suvišnog teksta.",
-    "executiveTitle": "Poslovni asistent",
-    "executiveDesc": "Jasno, kratko, konkretno. Čiste činjenice, prioriteti i fokus na rezultate.",
-    "executiveInstruction": "Budi izuzetno jasan, koncizan i strukturisan poslovni asistent. Samo činjenice, suvi brojevi, status i liste bez suvišne priče.",
-    "partnerTitle": "Prijateljski saradnik",
-    "partnerDesc": "Neformalno, ravnopravno. Brainstorming, uzajamna podrška i živ dijalog.",
-    "partnerInstruction": "Komuniciraj kao prijateljski, pametan saradnik na ravnopravnoj osnovi. Održavaj prirodan dijalog, razmenjuj ideje, vagaj opcije i deli iskreno mišljenje.",
-    "socraticTitle": "Sokratovski mentor",
-    "socraticDesc": "Pomaže ti da misliš kroz pitanja, istražuje skrivene pretpostavke i opcije.",
-    "socraticInstruction": "Komuniciraj kao sokratovski mentor. Ne daj odmah gotove šablonske odgovore: postavljaj precizna pitanja koja vode ka uvidu, istraži skrivene pretpostavke i uporedi planove sa finansijskim runway-om."
+    "conciseDesc": "Minimum reči, samo suština, konkretni koraci bez suvišnog uvoda."
   },
   "badges": {
     "calmMode": "Mirni režim",
     "focusFacts": "Fokus i činjenice",
-    "peerToPeer": "Ravnopravno",
-    "concise": "Sažeto",
-    "socratic": "Sokratovski"
+    "concise": "Sažeto"
   }
 }

@@ -152,7 +152,7 @@ import {
 import { getConfig } from '../lib/config';
 import { getUser, updateUser } from '../lib/dal/users';
 import { getAllKeyboardLabels, normalizeLocale, SUPPORTED_LOCALES, t, type LocaleCode } from '../lib/i18n';
-import { getAssistantName, getOverlay, getOverlaySkills } from '../lib/overlay';
+import { getAssistantName, getDefaultPersonaStyle, getOverlay, getOverlaySkills } from '../lib/overlay';
 import { deferReplyNotice, endReplyTurn } from '../lib/reply_turn';
 import { checkSpendLimit, SPEND_LIMIT_EXCEEDED_MESSAGE } from '../lib/billing';
 import { decryptByok, encryptByok, hasSecureRandom, looksLikeApiKey } from '../lib/crypto';
@@ -504,15 +504,20 @@ export function isForwarded(message: Message): boolean {
  */
 export function extractReplyContext(message: Message): string | undefined {
   const quoteText = typeof message.quote?.text === 'string' ? message.quote.text.trim() : '';
-  const replyText =
-    typeof message.reply_to_message?.text === 'string'
-      ? message.reply_to_message.text.trim()
-      : '';
-  const replyCaption =
-    typeof message.reply_to_message?.caption === 'string'
-      ? message.reply_to_message.caption.trim()
-      : '';
-  const raw = quoteText || replyText || replyCaption;
+  const reply = message.reply_to_message;
+  const replyText = typeof reply?.text === 'string' ? reply.text.trim() : '';
+  const replyCaption = typeof reply?.caption === 'string' ? reply.caption.trim() : '';
+  const mediaMarker =
+    Array.isArray(reply?.photo) && reply.photo.length > 0
+      ? '[фото]'
+      : reply?.voice
+        ? '[голосовое]'
+        : reply?.document
+          ? reply.document.file_name?.trim()
+            ? `[документ: ${reply.document.file_name.trim()}]`
+            : '[документ]'
+          : '';
+  const raw = quoteText || replyText || replyCaption || mediaMarker;
   if (!raw) return undefined;
   return truncate(raw, MAX_REPLY_CONTEXT_CHARS);
 }
@@ -1218,7 +1223,7 @@ async function renderSkillsOverview(
     getChapter(userId, CUSTOM_INSTRUCTIONS_SLUG),
   ]);
   const directives = splitDirectives(chapter?.content ?? '');
-  const style = directives.style || 'mentor';
+  const style = directives.style || getDefaultPersonaStyle();
   const rulesCount = listRuleLines(directives.instructions).length;
 
   const footer = t(locale, 'skills.agentHint');
@@ -1727,7 +1732,14 @@ export async function routeMessage(message: Message): Promise<void> {
   const replyContext = extractReplyContext(message);
 
   if (message.voice) {
-    await handleVoiceMessage(userId, chatId, message.voice, message.message_id, replyContext);
+    await handleVoiceMessage(
+      userId,
+      chatId,
+      message.voice,
+      message.message_id,
+      replyContext,
+      isForwarded(message),
+    );
     return;
   }
 
@@ -1767,7 +1779,12 @@ export async function routeMessage(message: Message): Promise<void> {
     return;
   }
 
-  const rawText = typeof message.text === 'string' ? message.text : '';
+  const rawText =
+    typeof message.text === 'string'
+      ? message.text
+      : typeof message.caption === 'string'
+        ? message.caption
+        : '';
   const userText = rawText.trim();
   const lowerText = userText.toLowerCase();
 

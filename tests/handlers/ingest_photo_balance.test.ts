@@ -45,6 +45,7 @@ import { upsertChapter } from '../../src/lib/dal/docs';
 import { ensureAccounts, listAccounts, listTransactions } from '../../src/lib/dal/finances';
 import { kvGet, kvSetIfAbsent } from '../../src/lib/dal/misc';
 import { listNotes } from '../../src/lib/dal/notes';
+import { listTasks } from '../../src/lib/dal/tasks';
 import { ensureUser } from '../../src/lib/dal/users';
 import { dateKey } from '../../src/lib/utils';
 import {
@@ -115,11 +116,13 @@ function photoMessage(extra: Partial<Message> = {}): Message {
   };
 }
 
+type ApiWithFileContent = { getFileContent?: (fileId: string) => Promise<Uint8Array> };
+
 const sentTexts = (): string[] =>
   callsOf('sendMessage').map((call) => String(call.params.text ?? ''));
 
 function answer(bytes: Uint8Array, result: VisionResult, message: Partial<Message> = {}): Promise<void> {
-  (api as any).getFileContent = vi.fn().mockResolvedValue(bytes);
+  (api as unknown as ApiWithFileContent).getFileContent = vi.fn().mockResolvedValue(bytes);
   vi.spyOn(visionModule, 'analyzeImageContent').mockResolvedValue(result);
   return handleUpdate(photoMessage(message));
 }
@@ -231,7 +234,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   resetOverlayOverride();
-  delete (api as any).getFileContent;
+  delete (api as unknown as ApiWithFileContent).getFileContent;
 });
 
 describe('остаток со скриншота обновляет счёт', () => {
@@ -502,7 +505,7 @@ describe('остаток со скриншота обновляет счёт', (
 
 describe('соседние пути не сломаны', () => {
   it('non-financial screenshot still goes to inbox', async () => {
-    (api as any).getFileContent = vi.fn().mockResolvedValue(BYTES_A);
+    (api as unknown as ApiWithFileContent).getFileContent = vi.fn().mockResolvedValue(BYTES_A);
     vi.spyOn(visionModule, 'analyzeImageContent').mockResolvedValue({
       type: 'general',
       summary: 'Фото кухни',
@@ -531,7 +534,7 @@ describe('соседние пути не сломаны', () => {
       { name: 'AlphaBank', currency: 'EUR', initialBalanceCents: 50_000 },
     ]);
 
-    (api as any).getFileContent = vi.fn().mockResolvedValue(BYTES_A);
+    (api as unknown as ApiWithFileContent).getFileContent = vi.fn().mockResolvedValue(BYTES_A);
     vi.spyOn(visionModule, 'analyzeImageContent').mockResolvedValue({
       type: 'receipt',
       summary: 'Чек из супермаркета Edeka',
@@ -966,7 +969,7 @@ describe('VIS-ZERO1 / VIS-RUB1 / VIS-CARD1: контекст и безопасн
       content: 'Карта *1234 — это AlphaBank.',
     });
 
-    (api as any).getFileContent = vi.fn().mockResolvedValue(BYTES_A);
+    (api as unknown as ApiWithFileContent).getFileContent = vi.fn().mockResolvedValue(BYTES_A);
     const spy = vi
       .spyOn(visionModule, 'analyzeImageContent')
       .mockResolvedValue(balanceResult([snapshot({ balanceCents: 2_800_000, currency: 'KZT' })]));
@@ -1342,5 +1345,121 @@ describe('VIS-ZERO1 / VIS-RUB1 / VIS-CARD1: контекст и безопасн
     expect(reply).toContain('Не смог сопоставить счёт: Карта RUB (RUB)');
     expect(reply).toContain('Ещё несопоставленных строк на снимке: 1.');
     expect(allInlineButtonData().some((data) => data.startsWith('retry_photo:'))).toBe(false);
+  });
+});
+
+describe('фото + подпись, задачи со скриншота и пересылка', () => {
+  const TASKS_RESULT: VisionResult = {
+    type: 'tasks',
+    summary: 'Список дел на скриншоте',
+    textContent: 'Проверить банк 12/21/26 10:00',
+    receipt: null,
+    invoice: null,
+    balance: [],
+    tasks: [{ title: 'Проверить банк', category: null, notes: '21.12.2026 10:00' }],
+    isFallback: false,
+    errors: [],
+    model: 'gemini-2.5-flash',
+    usage: null,
+  };
+
+  it('фото с подписью запускает Vision ДО runAgent и передаёт OCR-контекст в runAgent', async () => {
+    runAgentMock.mockResolvedValue({
+      reply: 'Создал задачу и обновил старую',
+      mode: 'auto',
+      steps: [],
+      stopReason: 'done',
+      thread: [],
+    });
+    (api as unknown as ApiWithFileContent).getFileContent = vi.fn().mockResolvedValue(BYTES_A);
+    const analyze = vi
+      .spyOn(visionModule, 'analyzeImageContent')
+      .mockResolvedValue(TASKS_RESULT);
+
+    await handleUpdate(
+      photoMessage({ caption: 'Удали старую и добавь задачу со скриншота' }),
+    );
+
+    expect(analyze).toHaveBeenCalledTimes(1);
+    expect(runAgentMock).toHaveBeenCalledTimes(1);
+    const agentText = String(
+      (runAgentMock.mock.calls[0]?.[0] as { text?: string } | undefined)?.text ?? '',
+    );
+    expect(agentText).toContain('Удали старую и добавь задачу со скриншота');
+    expect(agentText).toContain('Проверить банк');
+  });
+
+  it('фото без подписи с VisionResult.type === "tasks" создаёт задачу, а не raw-заметку', async () => {
+    (api as unknown as ApiWithFileContent).getFileContent = vi.fn().mockResolvedValue(BYTES_A);
+    vi.spyOn(visionModule, 'analyzeImageContent').mockResolvedValue(TASKS_RESULT);
+
+    await handleUpdate(photoMessage());
+
+    const tasks = await listTasks(USER, { status: 'todo' });
+    expect(tasks.some((t) => t.title.includes('Проверить банк'))).toBe(true);
+    const rawNotes = await listNotes(USER, { column: 'raw' });
+    expect(rawNotes).toHaveLength(0);
+  });
+
+  it('пересланное фото с финансовой подписью не проводит транзакцию', async () => {
+    await ensureAccounts(USER, [
+      { name: 'Наличные', currency: 'EUR', initialBalanceCents: 100_000 },
+    ]);
+    (api as unknown as ApiWithFileContent).getFileContent = vi.fn().mockResolvedValue(BYTES_A);
+    vi.spyOn(visionModule, 'analyzeImageContent').mockResolvedValue({
+      type: 'general',
+      summary: 'Случайное фото',
+      textContent: '',
+      receipt: null,
+      invoice: null,
+      balance: [],
+      tasks: [],
+      isFallback: false,
+      errors: [],
+      model: 'gemini-2.5-flash',
+      usage: null,
+    });
+
+    await handleUpdate(
+      photoMessage({
+        caption: '-500 кофе',
+        forward_date: 1_762_990_000,
+      }),
+    );
+
+    expect(await listTransactions(USER)).toHaveLength(0);
+  });
+
+  it('replay=true на скриншоте type: "tasks" не вызывает runAgentMock и создаёт задачу детерминированно', async () => {
+    (api as unknown as ApiWithFileContent).getFileContent = vi
+      .fn()
+      .mockRejectedValue(new Error('network timeout'));
+
+    await handleUpdate(photoMessage({ caption: 'сохрани список' }));
+
+    const retryBtn = lastInlineButtons().find((b) => b.callback_data.startsWith('retry_photo:'));
+    expect(retryBtn).toBeDefined();
+
+    runAgentMock.mockClear();
+    (api as unknown as ApiWithFileContent).getFileContent = vi.fn().mockResolvedValue(BYTES_A);
+    vi.spyOn(visionModule, 'analyzeImageContent').mockResolvedValue(TASKS_RESULT);
+
+    await press(retryBtn!.callback_data);
+
+    expect(runAgentMock).not.toHaveBeenCalled();
+    const tasks = await listTasks(USER, { status: 'todo' });
+    expect(tasks.some((t) => t.title.includes('Проверить банк'))).toBe(true);
+  });
+
+  it('фото с подписью и type: "tasks" при SILENT_RUN не вызывает runAgentMock повторно в Step 5.5', async () => {
+    (api as unknown as ApiWithFileContent).getFileContent = vi.fn().mockResolvedValue(BYTES_A);
+    vi.spyOn(visionModule, 'analyzeImageContent').mockResolvedValue(TASKS_RESULT);
+    runAgentMock.mockResolvedValue(SILENT_RUN);
+
+    await handleUpdate(photoMessage({ caption: 'Привет, как дела?' }));
+
+    expect(runAgentMock).toHaveBeenCalledTimes(1);
+    const tasks = await listTasks(USER, { status: 'todo' });
+    expect(tasks.some((t) => t.title.includes('Проверить банк'))).toBe(true);
   });
 });

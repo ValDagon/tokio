@@ -22,7 +22,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
-const SCAN_DIRS = ['src', 'miniapp/src', 'public-overlay', 'example', 'locales', 'tests', 'docs', '.agents', '.github', '.githooks', 'scripts'];
+const SCAN_DIRS = ['src', 'miniapp/src', 'public-overlay', 'example', 'locales', 'tests', 'evals', 'docs', '.agents', '.github', '.githooks', 'scripts'];
 const ROOT_FILES = [
   'AGENTS.md',
   'CITATION.cff',
@@ -37,12 +37,13 @@ const ROOT_FILES = [
   'package.json',
   'tsconfig.json',
   'vitest.config.ts',
+  'vitest.eval.config.ts',
   'miniapp/package.json',
   'miniapp/index.html',
   'miniapp/README.md',
 ];
 const ALLOWED_EXT = new Set([
-  '.ts', '.tsx', '.js', '.mjs', '.json', '.jsonc', '.md', '.css', '.html',
+  '.ts', '.tsx', '.js', '.mjs', '.json', '.jsonc', '.jsonl', '.md', '.css', '.html',
   '.py', '.sh', '.yml', '.yaml', '.cff', '.toml', '.txt',
 ]);
 const EXTENSIONLESS_FILENAMES = new Set(['NOTICE', '.mailmap', 'pre-push', '.env.example', '.gitignore']);

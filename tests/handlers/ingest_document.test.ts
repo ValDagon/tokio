@@ -92,6 +92,8 @@ function balanceResult(balances: VisionBalance[]): VisionResult {
   };
 }
 
+type ApiWithFileContent = { getFileContent?: (fileId: string) => Promise<Uint8Array> };
+
 const sentTexts = (): string[] =>
   callsOf('sendMessage').map((call) => String(call.params.text ?? ''));
 
@@ -110,7 +112,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
-  delete (api as any).getFileContent;
+  delete (api as unknown as ApiWithFileContent).getFileContent;
 });
 
 describe('документ-картинка идёт фото-путём', () => {
@@ -120,7 +122,7 @@ describe('документ-картинка идёт фото-путём', () =>
     ]);
 
     const getFileContent = vi.fn().mockResolvedValue(new Uint8Array([7, 8, 9]));
-    (api as any).getFileContent = getFileContent;
+    (api as unknown as ApiWithFileContent).getFileContent = getFileContent;
     const analyze = vi
       .spyOn(visionModule, 'analyzeImageContent')
       .mockResolvedValue(balanceResult([snapshot()]));
@@ -148,12 +150,56 @@ describe('документ-картинка идёт фото-путём', () =>
     expect(notes).toHaveLength(1);
     expect(notes[0]?.metadata).toMatchObject({ category: 'balance' });
   });
+
+  it('image/png document with caption runs Vision BEFORE runAgent and passes OCR + caption', async () => {
+    runAgentMock.mockResolvedValue({
+      reply: 'Создал задачу и обновил старую',
+      mode: 'auto',
+      steps: [],
+      stopReason: 'done',
+      thread: [],
+    });
+    (api as unknown as ApiWithFileContent).getFileContent = vi.fn().mockResolvedValue(new Uint8Array([7, 8, 9]));
+    const analyze = vi.spyOn(visionModule, 'analyzeImageContent').mockResolvedValue({
+      type: 'tasks',
+      summary: 'Список дел на скриншоте',
+      textContent: 'Проверить банк 12/21/26 10:00',
+      receipt: null,
+      invoice: null,
+      balance: [],
+      tasks: [{ title: 'Проверить банк', category: null, notes: '21.12.2026 10:00' }],
+      isFallback: false,
+      errors: [],
+      model: 'gemini-2.5-flash',
+      usage: null,
+    });
+
+    await handleUpdate(
+      documentMessage(
+        {
+          file_id: DOC_FILE_ID,
+          file_name: 'tasks.png',
+          mime_type: 'image/png',
+          file_size: 12_345,
+        },
+        { caption: 'Удали старую и добавь задачу со скриншота' },
+      ),
+    );
+
+    expect(analyze).toHaveBeenCalledTimes(1);
+    expect(runAgentMock).toHaveBeenCalledTimes(1);
+    const agentText = String(
+      (runAgentMock.mock.calls[0]?.[0] as { text?: string } | undefined)?.text ?? '',
+    );
+    expect(agentText).toContain('Удали старую и добавь задачу со скриншота');
+    expect(agentText).toContain('Проверить банк');
+  });
 });
 
 describe('неподдерживаемый документ не теряется', () => {
   it('unsupported document is preserved in the inbox instead of being dropped', async () => {
     const getFileContent = vi.fn().mockResolvedValue(new Uint8Array([1, 2, 3]));
-    (api as any).getFileContent = getFileContent;
+    (api as unknown as ApiWithFileContent).getFileContent = getFileContent;
     const analyze = vi.spyOn(visionModule, 'analyzeImageContent');
 
     await handleUpdate(
@@ -197,7 +243,7 @@ describe('чужой документ не доходит до обработч�
     const STRANGER = 999222444;
 
     const getFileContent = vi.fn().mockResolvedValue(new Uint8Array([1, 2, 3]));
-    (api as any).getFileContent = getFileContent;
+    (api as unknown as ApiWithFileContent).getFileContent = getFileContent;
     const analyze = vi.spyOn(visionModule, 'analyzeImageContent');
 
     await handleUpdate({

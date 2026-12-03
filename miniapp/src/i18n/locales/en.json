@@ -477,6 +477,7 @@
     "activeConfigDefaultBadge": "Defaults",
     "activeConfigDefaultHint": "Default configuration is active. Ask your assistant in chat to set up presets, ADHD shield thresholds, quiet hours, or recurring routines.",
     "customPersonaBadge": "Custom",
+    "customizedPersonaBadge": "Customized",
     "presetsSectionLabel": "Quick Preset Switch",
     "presetAppliedToast": "Preset \"{{name}}\" applied",
     "routinesSectionLabel": "Recurring Routines",
@@ -637,33 +638,18 @@
     "telemetry": "Runs: {{runs}} · Views: {{views}}"
   },
   "personas": {
-    "mentorTitle": "Calm Partner",
-    "mentorDesc": "Support without pressure or guilt, breaking overwhelming tasks into 2-minute steps.",
-    "mentorInstruction": "Communicate as a calm, supportive mentor. No pressure, guilt, or toxic urgency. Help gently clear mental clutter, break daunting tasks into 2-minute micro-steps, and protect emotional balance.",
+    "mentorTitle": "Mentor & Partner",
+    "mentorDesc": "Adaptive, pressure-free support: concise on routine, strategic on trade-offs, gentle under overload.",
     "strategistTitle": "Strategist",
     "strategistDesc": "Structured thinking, numbers, trade-offs, and resource-aware planning.",
-    "strategistInstruction": "Communicate as a clear strategist: structured analysis, facts, priorities, and runway-aware plans.",
-    "calmPartnerTitle": "Gentle Coach",
+    "calmPartnerTitle": "Calm Partner",
     "calmPartnerDesc": "Calm dialogue on equal terms, protecting focus and avoiding overload.",
-    "calmPartnerInstruction": "Communicate as a steady coach on equal terms, reducing cognitive overload and guarding energy.",
     "conciseTitle": "Concise",
-    "conciseDesc": "Minimum words, core facts only, actionable next steps with zero fluff.",
-    "conciseInstruction": "Reply as concisely and clearly as possible with concrete next steps and no fluff.",
-    "executiveTitle": "Executive Assistant",
-    "executiveDesc": "Crisp, concise, to the point. Facts, priorities, and focus on results.",
-    "executiveInstruction": "Be a crisp, concise, structured executive assistant. Only facts, clear numbers, status updates, and bullet points without fluff.",
-    "partnerTitle": "Friendly Co-pilot",
-    "partnerDesc": "Casual, on equal terms. Brainstorming, mutual support, and lively dialogue.",
-    "partnerInstruction": "Communicate as a friendly, sharp co-pilot on equal terms. Keep dialogue natural, brainstorm together, weigh ideas, and share honest thoughts.",
-    "socraticTitle": "Socratic Mentor",
-    "socraticDesc": "Helps you think through questions, uncovering hidden assumptions and trade-offs.",
-    "socraticInstruction": "Communicate as a Socratic mentor. Don't jump straight to canned answers: ask sharp guiding questions, help me think things through, surface hidden assumptions, and cross-check plans with financial runway."
+    "conciseDesc": "Minimum words, core facts only, actionable next steps with zero fluff."
   },
   "badges": {
     "calmMode": "Calm Mode",
     "focusFacts": "Focus & Facts",
-    "peerToPeer": "Peer-to-peer",
-    "concise": "Brief",
-    "socratic": "Socratic"
+    "concise": "Brief"
   }
 }

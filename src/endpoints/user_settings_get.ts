@@ -17,6 +17,7 @@
 
 import { requireUserId, type EndpointCtx } from '../lib/auth.js';
 import { getUser } from '../lib/dal/users.js';
+import { getDefaultPersonaStyle } from '../lib/overlay.js';
 import type { UserRow } from '../types.js';
 
 /** `UserSettingsSchema` из routes.py (snake_case). */
@@ -34,7 +35,7 @@ export const DEFAULT_USER_SETTINGS: UserSettingsSchema = {
   timezone: 'UTC',
   low_stimulation_mode: false,
   custom_instructions: '',
-  persona_style: 'mentor',
+  persona_style: getDefaultPersonaStyle(),
 };
 
 /** Строка DAL → схема ответа. Отсутствующие в схеме колонки — константы. */

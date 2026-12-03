@@ -46,7 +46,7 @@ import {
 import { embedText, isEmbedding } from '../../embeddings';
 import { dateKey, fromIso, timeKey } from '../../utils';
 import type { Tool, ToolArgs, ToolContext, ToolOutcome } from '../registry';
-import { asInt, asText, errorText, fail, snippet } from './tasks';
+import { asInt, asText, errorText, fail, parseOptionalPositiveId, snippet } from './tasks';
 
 // ---------------------------------------------------------------------------
 // Хелперы
@@ -103,15 +103,60 @@ function noteText(note: NoteRow): string {
   return (note.cleanText ?? note.rawText ?? '').trim();
 }
 
-/** Поиск заметки по фрагменту: `raw_text` или `clean_text`, свежие сверху. */
-function matchNote(notes: readonly NoteRow[], query: string): NoteRow | null {
-  const needle = query.trim().toLowerCase();
-  if (!needle) return null;
-  for (const note of notes) {
-    const haystack = `${note.rawText ?? ''}\n${note.cleanText ?? ''}`.toLowerCase();
-    if (haystack.includes(needle)) return note;
+/** Поиск заметки по точному ID или фрагменту с fail-closed проверкой неоднозначности. */
+function parseOptionalNoteId(raw: unknown): { ok: true; value?: number } | { ok: false; outcome: ToolOutcome } {
+  return parseOptionalPositiveId(raw, 'note_id');
+}
+
+function formatNoteCandidate(note: NoteRow): string {
+  return `[#${note.id}] [${note.column}] «${snippet(noteText(note), 60)}»`;
+}
+
+function resolveNoteTarget(
+  notes: readonly NoteRow[],
+  target: { noteId?: number; query: string | null },
+  missingPrompt: string,
+): { ok: true; note: NoteRow } | { ok: false; outcome: ToolOutcome } {
+  if (target.noteId !== undefined) {
+    const exact = notes.find((note) => note.id === target.noteId);
+    if (!exact) {
+      return { ok: false, outcome: fail(`Не нашёл заметку с ID #${target.noteId}.`) };
+    }
+    return { ok: true, note: exact };
   }
-  return null;
+
+  const query = target.query?.trim() ?? '';
+  const needle = query.toLowerCase();
+  if (!needle) return { ok: false, outcome: fail(missingPrompt) };
+
+  const exactMatches = notes.filter((note) => {
+    const clean = (note.cleanText ?? '').trim().toLowerCase();
+    const raw = (note.rawText ?? '').trim().toLowerCase();
+    return clean === needle || raw === needle;
+  });
+  if (exactMatches.length === 1) return { ok: true, note: exactMatches[0]! };
+  if (exactMatches.length > 1) {
+    const list = exactMatches.slice(0, 10).map(formatNoteCandidate).join('; ');
+    return {
+      ok: false,
+      outcome: fail(`Найдено несколько заметок по запросу «${query}»: ${list}. Повторите вызов с точным note_id.`),
+    };
+  }
+
+  const partialMatches = notes.filter((note) => {
+    const haystack = `${note.rawText ?? ''}\n${note.cleanText ?? ''}`.toLowerCase();
+    return haystack.includes(needle);
+  });
+  if (partialMatches.length === 0) {
+    return { ok: false, outcome: fail(`Не нашёл заметку, похожую на «${query}».`) };
+  }
+  if (partialMatches.length === 1) return { ok: true, note: partialMatches[0]! };
+
+  const list = partialMatches.slice(0, 10).map(formatNoteCandidate).join('; ');
+  return {
+    ok: false,
+    outcome: fail(`Найдено несколько заметок по запросу «${query}»: ${list}. Повторите вызов с точным note_id.`),
+  };
 }
 
 interface KgRow {
@@ -315,7 +360,7 @@ async function searchNotes(args: ToolArgs, ctx: ToolContext): Promise<ToolOutcom
     if (notes.length > 0) {
       lines.push('📝 **Заметки:**');
       for (const note of notes) {
-        lines.push(`• [${note.column}] ${noteText(note)}`);
+        lines.push(`• [${note.column}] ${noteText(note)} [#${note.id}]`);
       }
     }
 
@@ -351,19 +396,26 @@ async function searchNotes(args: ToolArgs, ctx: ToolContext): Promise<ToolOutcom
 // ---------------------------------------------------------------------------
 
 async function editNote(args: ToolArgs, ctx: ToolContext): Promise<ToolOutcome> {
+  const idRes = parseOptionalNoteId(args.note_id);
+  if (!idRes.ok) return idRes.outcome;
   const query = asText(args.query);
-  if (!query) return fail('Укажите, какую заметку править (query).');
+  if (idRes.value === undefined && !query) return fail('Укажите, какую заметку править (query).');
   const newText = asText(args.new_text);
   if (!newText) return fail('Текст заметки не может быть пустым.');
 
   try {
     const notes = await listNotes(ctx.userId, { limit: 500 });
-    const note = matchNote(notes, query);
-    if (!note) return fail(`Не нашёл заметку, похожую на «${query}».`);
+    const resolved = resolveNoteTarget(
+      notes,
+      { noteId: idRes.value, query },
+      'Укажите, какую заметку править (query).',
+    );
+    if (!resolved.ok) return resolved.outcome;
+    const note = resolved.note;
 
     // NotePatch умеет только cleanText/column: raw_text и embedding не трогаем.
     const updated = await updateNote(ctx.userId, note.id, { cleanText: newText });
-    if (!updated) return fail(`Не нашёл заметку, похожую на «${query}».`);
+    if (!updated) return fail(`Не нашёл заметку, похожую на «${query ?? `#${note.id}`}».`);
     if (args.entities !== undefined || args.relations !== undefined) {
       await ingestNoteKnowledgeGraph(ctx.userId, updated.id, args);
     }
@@ -384,8 +436,10 @@ async function editNote(args: ToolArgs, ctx: ToolContext): Promise<ToolOutcome> 
 // ---------------------------------------------------------------------------
 
 async function moveNote(args: ToolArgs, ctx: ToolContext): Promise<ToolOutcome> {
+  const idRes = parseOptionalNoteId(args.note_id);
+  if (!idRes.ok) return idRes.outcome;
   const query = asText(args.query);
-  if (!query) return fail('Укажите, какую заметку переместить (query).');
+  if (idRes.value === undefined && !query) return fail('Укажите, какую заметку переместить (query).');
 
   const targetRaw = asText(args.target_column);
   const target = normalizeColumn(targetRaw);
@@ -399,8 +453,13 @@ async function moveNote(args: ToolArgs, ctx: ToolContext): Promise<ToolOutcome> 
 
   try {
     const notes = await listNotes(ctx.userId, { limit: 500 });
-    const note = matchNote(notes, query);
-    if (!note) return fail(`Не нашёл заметку, похожую на «${query}».`);
+    const resolved = resolveNoteTarget(
+      notes,
+      { noteId: idRes.value, query },
+      'Укажите, какую заметку переместить (query).',
+    );
+    if (!resolved.ok) return resolved.outcome;
+    const note = resolved.note;
 
     if (note.column === target) {
       return {
@@ -411,7 +470,7 @@ async function moveNote(args: ToolArgs, ctx: ToolContext): Promise<ToolOutcome> 
     }
 
     const updated = await updateNote(ctx.userId, note.id, { column: target });
-    if (!updated) return fail(`Не нашёл заметку, похожую на «${query}».`);
+    if (!updated) return fail(`Не нашёл заметку, похожую на «${query ?? `#${note.id}`}».`);
 
     return {
       ok: true,
@@ -428,13 +487,20 @@ async function moveNote(args: ToolArgs, ctx: ToolContext): Promise<ToolOutcome> 
 // ---------------------------------------------------------------------------
 
 async function deleteNote(args: ToolArgs, ctx: ToolContext): Promise<ToolOutcome> {
+  const idRes = parseOptionalNoteId(args.note_id);
+  if (!idRes.ok) return idRes.outcome;
   const query = asText(args.query);
-  if (!query) return fail('Укажите, какую заметку удалить (query).');
+  if (idRes.value === undefined && !query) return fail('Укажите, какую заметку удалить (query).');
 
   try {
     const notes = await listNotes(ctx.userId, { limit: 500 });
-    const note = matchNote(notes, query);
-    if (!note) return fail(`Не нашёл заметку, похожую на «${query}».`);
+    const resolved = resolveNoteTarget(
+      notes,
+      { noteId: idRes.value, query },
+      'Укажите, какую заметку удалить (query).',
+    );
+    if (!resolved.ok) return resolved.outcome;
+    const note = resolved.note;
 
     const deleted = await softDeleteNote(ctx.userId, note.id);
     if (!deleted) return fail('Не удалось удалить заметку.');
@@ -501,37 +567,35 @@ async function getInboxDigest(args: ToolArgs, ctx: ToolContext): Promise<ToolOut
 const KG_SCHEMA_PROPERTIES = {
   entities: {
     type: 'array',
-    description:
-      'Опционально: сущности (люди, места, проекты, организации), упомянутые в заметке, для графа знаний.',
+    description: 'Опц.: сущности из заметки для графа знаний.',
     items: {
       type: 'object',
       properties: {
-        name: { type: 'string', description: 'Основное имя или название сущности.' },
+        name: { type: 'string', description: 'Имя/название.' },
         kind: {
           type: 'string',
           enum: ['person', 'place', 'project', 'org', 'other'],
-          description: 'Тип сущности.',
+          description: 'Тип.',
         },
         aliases: {
           type: 'array',
           items: { type: 'string' },
-          description: 'Альтернативные имена или сокращения.',
+          description: 'Алиасы.',
         },
-        description: { type: 'string', description: 'Краткий факт или роль.' },
+        description: { type: 'string', description: 'Краткий факт/роль.' },
       },
       required: ['name'],
     },
   },
   relations: {
     type: 'array',
-    description:
-      'Опционально: связи между сущностями (например: работает в / живёт в / руководит).',
+    description: 'Опц.: связи между сущностями.',
     items: {
       type: 'object',
       properties: {
-        subject: { type: 'string', description: 'Имя субъекта.' },
-        predicate: { type: 'string', description: 'Предикат (связь).' },
-        object: { type: 'string', description: 'Имя объекта.' },
+        subject: { type: 'string', description: 'Субъект.' },
+        predicate: { type: 'string', description: 'Связь.' },
+        object: { type: 'string', description: 'Объект.' },
       },
       required: ['subject', 'predicate', 'object'],
     },
@@ -542,16 +606,14 @@ export const notesTools: Tool[] = [
   {
     name: 'add_note',
     effect: { kind: 'create' },
-    description:
-      'Сохраняет мысль, инсайт или заметку на канбан-доске. Колонка по умолчанию — «Сырое» (raw).',
+    description: 'Сохранить мысль/заметку на доске (дефолт — «Сырое» raw).',
     schema: {
       type: 'object',
       properties: {
-        text: { type: 'string', description: 'Содержимое мысли или заметки.' },
+        text: { type: 'string', description: 'Текст заметки.' },
         column: {
           type: 'string',
-          description:
-            'Колонка: raw/inbox/«сырое»/«входящие», idea/ideas/«идеи», note/self/useful/archive/«о себе»/«полезное», todo/possible_tasks/«возможные задачи».',
+          description: 'Колонка: raw/inbox, idea, note/self/useful/archive, todo.',
         },
         ...KG_SCHEMA_PROPERTIES,
       },
@@ -562,8 +624,7 @@ export const notesTools: Tool[] = [
   {
     name: 'search_notes',
     effect: { kind: 'read' },
-    description:
-      'Ищет в заметках и долговременной памяти по смыслу (векторный поиск) и по ключевым словам.',
+    description: 'Поиск по заметкам и памяти (векторный + ключевые слова).',
     schema: {
       type: 'object',
       properties: {
@@ -576,58 +637,59 @@ export const notesTools: Tool[] = [
   {
     name: 'edit_note',
     effect: { kind: 'mutate' },
-    description: 'Редактирует текст существующей заметки на канбан-доске.',
+    description: 'Изменить текст заметки на доске.',
     schema: {
       type: 'object',
       properties: {
-        query: { type: 'string', description: 'Фрагмент текста или ключевые слова заметки.' },
-        new_text: { type: 'string', description: 'Новый текст заметки.' },
+        note_id: { type: 'number', description: 'Точный ID заметки из списка/поиска.' },
+        query: { type: 'string', description: 'Фрагмент текста (если без note_id).' },
+        new_text: { type: 'string', description: 'Новый текст.' },
         ...KG_SCHEMA_PROPERTIES,
       },
-      required: ['query', 'new_text'],
+      required: ['new_text'],
     },
     run: editNote,
   },
   {
     name: 'move_note',
     effect: { kind: 'mutate' },
-    description: 'Перемещает заметку между колонками канбан-доски.',
+    description: 'Переместить заметку в другую колонку.',
     schema: {
       type: 'object',
       properties: {
-        query: { type: 'string', description: 'Фрагмент текста заметки.' },
+        note_id: { type: 'number', description: 'Точный ID заметки из списка/поиска.' },
+        query: { type: 'string', description: 'Фрагмент текста (если без note_id).' },
         target_column: {
           type: 'string',
-          description: 'Целевая колонка: raw, idea, note, todo (и их русские синонимы).',
+          description: 'Колонка: raw, idea, note, todo.',
         },
       },
-      required: ['query', 'target_column'],
+      required: ['target_column'],
     },
     run: moveNote,
   },
   {
     name: 'delete_note',
     effect: { kind: 'destroy', recovery: 'trash' },
-    description:
-      'Удаляет заметку в корзину (хранится 30 дней с возможностью восстановления).',
+    description: 'Удалить заметку в корзину (хранится 30 дней).',
     schema: {
       type: 'object',
       properties: {
-        query: { type: 'string', description: 'Фрагмент текста заметки.' },
+        note_id: { type: 'number', description: 'Точный ID заметки из списка/поиска.' },
+        query: { type: 'string', description: 'Фрагмент текста (если без note_id).' },
       },
-      required: ['query'],
+      required: [],
     },
     run: deleteNote,
   },
   {
     name: 'get_inbox_digest',
     effect: { kind: 'read' },
-    description:
-      'Дайджест последних необработанных заметок из «Сырого» (raw) для утреннего разбора.',
+    description: 'Последние заметки из «Сырого» (raw) для разбора.',
     schema: {
       type: 'object',
       properties: {
-        limit: { type: 'integer', description: 'Сколько заметок вывести (по умолчанию 10).' },
+        limit: { type: 'integer', description: 'Лимит (дефолт 10).' },
       },
       required: [],
     },

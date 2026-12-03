@@ -255,4 +255,37 @@ describe('overlay system', () => {
       expect(debts).toContain(liabilities[0]!.name);
     },
   );
+
+  it('validates the configured OVERLAY_DIR (or example fallback) without writing files', async () => {
+    const overlayDir = process.env.OVERLAY_DIR?.trim() || 'example/overlay';
+    const compiled = await compileRuntimeAssets({ overlayDir, write: false });
+    const { manifest, prompts, skills } = compiled.compiledOverlay;
+
+    expect(typeof manifest.id).toBe('string');
+    expect(manifest.id.trim().length).toBeGreaterThan(0);
+    expect(typeof manifest.defaultLocale).toBe('string');
+    expect(manifest.defaultLocale.trim().length).toBeGreaterThan(0);
+    expect(typeof manifest.brand.assistantName).toBe('string');
+    expect(manifest.brand.assistantName.trim().length).toBeGreaterThan(0);
+
+    const locales = Object.keys(manifest.prompts.locales);
+    expect(locales.length).toBeGreaterThan(0);
+    for (const locale of locales) {
+      const localePrompts = prompts[locale];
+      expect(localePrompts).toBeDefined();
+      for (const section of Object.keys(manifest.prompts.locales[locale])) {
+        expect(typeof localePrompts[section]).toBe('string');
+        expect(localePrompts[section].trim().length).toBeGreaterThan(0);
+      }
+    }
+
+    for (const skill of skills) {
+      expect(typeof skill.id).toBe('string');
+      expect(skill.id.trim().length).toBeGreaterThan(0);
+      expect(typeof skill.name).toBe('string');
+      expect(skill.name.trim().length).toBeGreaterThan(0);
+      expect(typeof skill.body).toBe('string');
+      expect(skill.body.trim().length).toBeGreaterThan(0);
+    }
+  });
 });

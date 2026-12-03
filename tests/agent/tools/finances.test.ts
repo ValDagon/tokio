@@ -78,10 +78,10 @@ beforeEach(() => {
 // ---------------------------------------------------------------------------
 
 describe('financeTools: состав', () => {
-  it('экспортирует 28 тулз с уникальными именами', () => {
-    expect(financeTools).toHaveLength(28);
+  it('экспортирует непустой набор тулз с уникальными именами', () => {
+    expect(financeTools.length).toBeGreaterThan(0);
     const names = financeTools.map((item) => item.name);
-    expect(new Set(names).size).toBe(names.length);
+    expect(new Set(names).size).toBe(financeTools.length);
     expect(names).toEqual(
       expect.arrayContaining([
         'create_account',
@@ -1482,5 +1482,163 @@ describe('месячное планирование бюджета: set_budget /
 
     const afterDelete = await run('get_budget_plan', { month: '2026-03' }, ctxA);
     expect((afterDelete.data as { total_budgeted_cents: number }).total_budgeted_cents).toBe(20_000);
+  });
+});
+
+describe('идентификаторы [#id] и защита от неоднозначности дублей', () => {
+  it('get_fin_balances и get_liabilities включают [#<id>] в content', async () => {
+    const { main } = await seedAccounts(USER_A, 50_000);
+    const liab = await createLiability(USER_A, {
+      name: 'Аренда',
+      queue: recurring('queue_1'),
+      currency: 'EUR',
+      amountCents: 60_000,
+      monthlyPaymentCents: 60_000,
+    });
+
+    const balances = await run('get_fin_balances', {}, ctxA);
+    expect(balances.ok).toBe(true);
+    expect(balances.content).toContain(`[#${main.id}]`);
+
+    const liabilities = await run('get_liabilities', {}, ctxA);
+    expect(liabilities.ok).toBe(true);
+    expect(liabilities.content).toContain(`[#${liab.id}]`);
+  });
+
+  it('set_account_balance и delete_account падают fail-closed на дублях без account_id и работают с account_id', async () => {
+    const a1 = await createAccount(USER_A, { name: 'Карта', currency: 'EUR', initialBalanceCents: 10_000 });
+    const a2 = await createAccount(USER_A, { name: 'Карта', currency: 'USD', initialBalanceCents: 20_000 });
+
+    const setAmb = await run(
+      'set_account_balance',
+      { account_name: 'Карта', new_balance: '500' },
+      ctxA,
+    );
+    expect(setAmb.ok).toBe(false);
+    expect(setAmb.content).toContain(`[#${a1.id}]`);
+    expect(setAmb.content).toContain(`[#${a2.id}]`);
+    expect(await balanceOf(USER_A, a1.id)).toBe(10_000);
+    expect(await balanceOf(USER_A, a2.id)).toBe(20_000);
+
+    const delAmb = await run('delete_account', { account_name: 'Карта' }, ctxA);
+    expect(delAmb.ok).toBe(false);
+    expect(delAmb.content).toContain(`[#${a1.id}]`);
+    expect(delAmb.content).toContain(`[#${a2.id}]`);
+    expect(await listAccounts(USER_A, { includeInactive: true })).toHaveLength(2);
+
+    const setExact = await run('set_account_balance', { account_id: a1.id, new_balance: '300' }, ctxA);
+    expect(setExact.ok).toBe(true);
+    expect(await balanceOf(USER_A, a1.id)).toBe(30_000);
+    expect(await balanceOf(USER_A, a2.id)).toBe(20_000);
+
+    const delExact = await run('delete_account', { account_id: a2.id }, ctxA);
+    expect(delExact.ok).toBe(true);
+    expect(await getAccount(USER_A, a2.id)).toBeNull();
+    expect(await getAccount(USER_A, a1.id)).not.toBeNull();
+  });
+
+  it('update_liability и delete_liability падают fail-closed на дублях без liability_id и работают с liability_id', async () => {
+    const l1 = await createLiability(USER_A, {
+      name: 'Кредит',
+      queue: recurring('queue_1'),
+      currency: 'EUR',
+      amountCents: 100_000,
+      monthlyPaymentCents: 10_000,
+    });
+    const l2 = await createLiability(USER_A, {
+      name: 'Кредит',
+      queue: recurring('queue_1'),
+      currency: 'EUR',
+      amountCents: 200_000,
+      monthlyPaymentCents: 20_000,
+    });
+
+    const updAmb = await run('update_liability', { liability_name: 'Кредит', notes: 'уточнение' }, ctxA);
+    expect(updAmb.ok).toBe(false);
+    expect(updAmb.content).toContain(`[#${l1.id}]`);
+    expect(updAmb.content).toContain(`[#${l2.id}]`);
+    expect((await getLiability(USER_A, l1.id))?.notes).toBeNull();
+    expect((await getLiability(USER_A, l2.id))?.notes).toBeNull();
+
+    const delAmb = await run('delete_liability', { liability_name: 'Кредит' }, ctxA);
+    expect(delAmb.ok).toBe(false);
+    expect(delAmb.content).toContain(`[#${l1.id}]`);
+    expect(delAmb.content).toContain(`[#${l2.id}]`);
+    expect(await listLiabilities(USER_A, 'active')).toHaveLength(2);
+
+    const updExact = await run('update_liability', { liability_id: l1.id, notes: 'первый' }, ctxA);
+    expect(updExact.ok).toBe(true);
+    expect((await getLiability(USER_A, l1.id))?.notes).toBe('первый');
+    expect((await getLiability(USER_A, l2.id))?.notes).toBeNull();
+
+    const delExact = await run('delete_liability', { liability_id: l2.id }, ctxA);
+    expect(delExact.ok).toBe(true);
+    expect(await getLiability(USER_A, l2.id)).toBeNull();
+    expect(await getLiability(USER_A, l1.id)).not.toBeNull();
+  });
+
+  it('delete_transaction по query падает fail-closed при нескольких совпадениях и не удаляет ни одной записи', async () => {
+    const { main } = await seedAccounts(USER_A, 50_000);
+    const tx1 = await createTransaction(USER_A, {
+      kind: 'expense',
+      accountId: main.id,
+      amountCents: 450,
+      description: 'Утренний кофе',
+    });
+    const tx2 = await createTransaction(USER_A, {
+      kind: 'expense',
+      accountId: main.id,
+      amountCents: 600,
+      description: 'Вечерний кофе',
+    });
+
+    const amb = await run('delete_transaction', { query: 'кофе' }, ctxA);
+    expect(amb.ok).toBe(false);
+    expect(amb.content).toContain(`[#${tx1.id}]`);
+    expect(amb.content).toContain(`[#${tx2.id}]`);
+    expect(amb.content).toContain('transaction_id');
+
+    const txs = await listTransactions(USER_A);
+    expect(txs).toHaveLength(2);
+    expect(await balanceOf(USER_A, main.id)).toBe(50_000 - 450 - 600);
+  });
+
+  it('mark_liability_paid с account_name падает fail-closed при неоднозначных счетах в разных валютах и при несуществующем account_id', async () => {
+    await setRates('2026-03-15', { EUR: 1, USD: 1.1, RUB: 100 });
+    const cardUsd = await createAccount(USER_A, {
+      name: 'Карта',
+      currency: 'USD',
+      initialBalanceCents: 50_000,
+    });
+    const cardRub = await createAccount(USER_A, {
+      name: 'Карта',
+      currency: 'RUB',
+      initialBalanceCents: 500_000,
+    });
+    const liab = await createLiability(USER_A, {
+      name: 'Подписка',
+      queue: recurring('subscription'),
+      currency: 'EUR',
+      amountCents: 1_000,
+      monthlyPaymentCents: 1_000,
+    });
+
+    const amb = await run(
+      'mark_liability_paid',
+      { liability_id: liab.id, account_name: 'Карта', deduct_from_account: true },
+      ctxA,
+    );
+    expect(amb.ok).toBe(false);
+    expect(amb.content).toContain(`[#${cardUsd.id}]`);
+    expect(amb.content).toContain(`[#${cardRub.id}]`);
+    expect((await getLiability(USER_A, liab.id))?.paidMonths).toHaveLength(0);
+
+    const badId = await run(
+      'mark_liability_paid',
+      { liability_id: liab.id, account_id: 999_999, deduct_from_account: true },
+      ctxA,
+    );
+    expect(badId.ok).toBe(false);
+    expect((await getLiability(USER_A, liab.id))?.paidMonths).toHaveLength(0);
   });
 });

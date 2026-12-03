@@ -8,7 +8,7 @@ Tokio is an open-source personal AI assistant core built for **Telegram Serverle
 
 - **V8 Isolate Execution (`tgcloud.ai`)**:
   - `build.mjs` transpiles `src/**/*.ts` into `tgcloud/**/*.js` using `esbuild` while bundling `src/schema.ts`, `src/handlers/{message,callback_query}.ts`, `src/lib/overlay.ts`, `src/lib/i18n.ts`, and `src/lib/agent/tools/index.ts`.
-  - **Module Cap**: `MODULE_CAP = 100` (currently 91 deployed `.js` modules in `tgcloud/`). `build.mjs` fails fast if the emitted module count exceeds 100, and `scripts/check_bundle_graph.mjs` verifies that every relative import inside `tgcloud/` resolves.
+  - **Module Cap**: `MODULE_CAP = 100` (currently 92 deployed `.js` modules in `tgcloud/`). `build.mjs` fails fast if the emitted module count exceeds 100, and `scripts/check_bundle_graph.mjs` verifies that every relative import inside `tgcloud/` resolves.
   - **Zero Native C++ Addons / Zero Runtime `node:fs`**: All cryptography, HTTP helpers, and runtime assets execute purely in TypeScript/JavaScript inside the isolate.
   - **No Background Daemons**: Persistent timers (`setTimeout`/`setInterval`) are unavailable across requests. Scheduled reminders and maintenance tasks run opportunistically via `due_jobs` (`src/lib/dal/due_jobs.ts`) on incoming updates and RPC calls.
 
@@ -33,9 +33,10 @@ Tokio is an open-source personal AI assistant core built for **Telegram Serverle
 
 ## 3. Agent Runtime & Core Engines
 
-- **ReAct Engine (`src/lib/agent/engine.ts`)**: Native tool-calling loop with **60 registered tools** (`src/lib/agent/tools/index.ts` across `tasks`, `finances`, `notes`, `medications`, `runway`, `triage`, `diary`, `reasoning`, `systemDocs`, `trash`, and runtime `skills`) and persistent checkpoints in `agent_state`.
+- **Agent Engine (`src/lib/agent/engine.ts`)**: Native tool-calling loop with **75 registered tools** (`src/lib/agent/tools/index.ts` across `tasks`, `finances`, `notes`, `medications`, `runway`, `triage`, `diary`, `reasoning`, `systemDocs`, `trash`, and runtime `skills`) and persistent checkpoints in `agent_state`. Uses `compactToolCatalog` to omit duplicate JSON schemas from the system prompt without breaking prefix caching, `isReadOnlyCall` for conditional read-only batching on multi-action `manage_*` tools, fail-closed `#id` disambiguation across CRUD tools (with prompt guidance in `PROTOCOL`), `humanizeToolName` confirmations (`noRawToolNames` lock), and a bulk trash-delete confirmation guard (`batch` + `confirm_next_trash` with fail-closed `parseConfirmation` in `kv`).
+- **Layer 1 & Layer 2 Verification (`tests/`, `evals/`, `vitest.eval.config.ts`)**: **2,215** deterministic Layer 1 Vitest tests (`npm test`) + 62 Mini App tests (`miniapp/`), plus optional Layer 2 AI Evals (`npm run eval` / `npm run eval:dry`: **17 core cases** + optional overlay cases via `OVERLAY_DIR`) running real `runAgent()` against `:memory:` SQLite and the active overlay with deterministic `noRawToolNames` leak checks (`evals/graders.ts::findRawToolNameLeaks`), isolated from deploy gates.
 - **Pure-TS BYOK Crypto (`src/lib/crypto.ts`, `src/lib/vendor/crypto.ts`)**: RFC 8439 ChaCha20-Poly1305 encryption and HMAC-SHA256 key handling for user-provided Gemini API keys (`/key` when enabled).
-- **Multimodal Processing**: Voice STT (`src/lib/stt.ts`) and receipt/balance screenshot OCR (`src/lib/vision.ts`).
+- **Multimodal Processing**: Voice STT (`src/lib/stt.ts`), `message.caption` fallback (`router.ts` / `message.ts`), and Vision-first photo/image-document routing (`src/handlers/ingest.ts` + `src/lib/vision.ts` → `formatVisionAgentContext`, including `type: 'tasks'` screenshot routing and `!forwarded` financial-caption guard).
 - **Deterministic Financial Parser (`src/lib/financial-parser.ts`)**: Parses expenses, income, transfers, and balances with instant rollback (`/undo` and inline callback buttons).
 - **Tasks vs. Events & Overload Features**: Distinguishes actionable `task` items from calendar `event` items (`autoAdvancePastEvents`) and exposes optional focus/overload helpers gated by overlay feature flags (`overloadShield`, `microFocusTriage`, `calmModeUi`).
 

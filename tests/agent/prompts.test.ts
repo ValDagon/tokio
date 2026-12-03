@@ -27,6 +27,7 @@ import {
   resolvePersonaStyle,
 } from '../../src/lib/agent/prompts';
 import type { ToolSummary } from '../../src/lib/agent/registry';
+import { getBuiltinPersonaIds, getPersonaStyleText } from '../../src/lib/overlay';
 
 /** Пятница, 6 ноября 2026 — фиксированный момент для всех проверок даты. */
 const NOW = new Date('2026-11-06T09:30:00Z');
@@ -182,9 +183,27 @@ describe('персонализация', () => {
 });
 
 describe('resolvePersonaStyle', () => {
-  it('знает четыре стиля и пропускает незнакомый текст как есть', () => {
-    expect(resolvePersonaStyle('concise')).toContain('лаконичный');
-    expect(resolvePersonaStyle('strategist')).toContain('Стратегический партнёр');
+  it('поддерживает встроенные стили оверлея, переопределения и свободный текст', () => {
+    const builtinIds = getBuiltinPersonaIds();
+    expect(builtinIds.length).toBeGreaterThanOrEqual(1);
+    for (const id of builtinIds) {
+      const expected = getPersonaStyleText(id, 'ru');
+      expect(expected).toBeTruthy();
+      expect(resolvePersonaStyle(id, 'ru')).toBe(expected);
+    }
+
+    expect(
+      resolvePersonaStyle('mentor', 'ru', {
+        mentor: { name: 'mentor', instructions: 'Отвечай максимально структурно.' },
+      }),
+    ).toBe('Отвечай максимально структурно.');
+
+    expect(
+      resolvePersonaStyle('mentor', 'ru', {
+        mentor: { name: 'Строгий наставник', instructions: 'Без воды и сразу к делу.' },
+      }),
+    ).toBe('Строгий наставник: Без воды и сразу к делу.');
+
     expect(resolvePersonaStyle('Мой собственный стиль')).toBe('Мой собственный стиль');
     expect(resolvePersonaStyle(null)).toBeNull();
     expect(resolvePersonaStyle('   ')).toBeNull();
@@ -258,6 +277,43 @@ describe('каталог инструментов', () => {
     const idxB = later.indexOf(marker);
     expect(idxA).toBeGreaterThan(0);
     expect(compact.slice(0, idxA)).toBe(later.slice(0, idxB));
+  });
+
+  it('includeToolCatalog: false опускает КАТАЛОГ ИНСТРУМЕНТОВ, сокращает промпт и сохраняет префикс кэша', () => {
+    const toolsList: ToolSummary[] = [
+      {
+        name: 'add_task',
+        description: 'Добавить задачу в список.',
+        schema: {
+          type: 'object',
+          properties: { title: { type: 'string', description: 'Название задачи' } },
+          required: ['title'],
+        },
+      },
+    ];
+    const compact = buildSystemPrompt({ now: NOW, tools: toolsList, compactToolCatalog: true });
+    const noCatalog = buildSystemPrompt({
+      now: NOW,
+      tools: toolsList,
+      compactToolCatalog: true,
+      includeToolCatalog: false,
+    });
+
+    expect(noCatalog).not.toContain('КАТАЛОГ ИНСТРУМЕНТОВ:');
+    expect(noCatalog).not.toContain('- add_task:');
+    expect(noCatalog.length).toBeLessThan(compact.length);
+
+    const later = buildSystemPrompt({
+      now: new Date('2026-11-06T12:45:00Z'),
+      tools: toolsList,
+      compactToolCatalog: true,
+      includeToolCatalog: false,
+    });
+    const marker = 'ТЕКУЩЕЕ ВРЕМЯ И КАЛЕНДАРЬ:';
+    const idxA = noCatalog.indexOf(marker);
+    const idxB = later.indexOf(marker);
+    expect(idxA).toBeGreaterThan(0);
+    expect(noCatalog.slice(0, idxA)).toBe(later.slice(0, idxB));
   });
 });
 

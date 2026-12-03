@@ -430,6 +430,11 @@ export async function readLastModelFailure(userId: number): Promise<LastModelFai
 // Состояние хода агента: граница треда и действие, ждущее подтверждения
 // ---------------------------------------------------------------------------
 
+export interface PendingConfirmationCall {
+  name: string;
+  args: Record<string, unknown>;
+}
+
 /**
  * Необратимый вызов, который владелец ещё не подтвердил.
  *
@@ -442,6 +447,7 @@ export interface PendingConfirmation {
   name: string;
   args: Record<string, unknown>;
   createdAt: IsoTimestamp;
+  batch?: readonly PendingConfirmationCall[];
 }
 
 /** Состояние прошлого хода: когда он закончился и что ждёт ответа. */
@@ -467,18 +473,55 @@ export const PENDING_CONFIRM_TTL_MS = 30 * 60_000;
 
 const agentTurnKey = (userId: number): string => `${AGENT_TURN_KEY_PREFIX}${Number(userId)}`;
 
-function isTurnRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+const DANGEROUS_RECORD_KEYS: ReadonlySet<string> = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+]);
+
+function sanitizePlainRecord(value: unknown): Record<string, unknown> | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) return null;
+  const source = value as Record<string, unknown>;
+  const clean: Record<string, unknown> = {};
+  for (const key of Object.keys(source)) {
+    if (DANGEROUS_RECORD_KEYS.has(key)) continue;
+    clean[key] = source[key];
+  }
+  return clean;
 }
 
-/** Подтверждение из `kv` в доменном виде; мусор и битая форма — `null`. */
+/** Подтверждение из `kv` в доменном виде; мусор и битая форма — `null` (fail-closed). */
 function parseConfirmation(raw: unknown): PendingConfirmation | null {
-  if (!isTurnRecord(raw)) return null;
-  const name = typeof raw.name === 'string' ? raw.name.trim() : '';
-  const createdAt = typeof raw.createdAt === 'string' ? raw.createdAt.trim() : '';
+  const record = sanitizePlainRecord(raw);
+  if (!record) return null;
+  const name = typeof record.name === 'string' ? record.name.trim() : '';
+  const createdAt = typeof record.createdAt === 'string' ? record.createdAt.trim() : '';
   if (!name || !createdAt) return null;
-  const args = isTurnRecord(raw.args) ? raw.args : {};
-  return { name, args: { ...args }, createdAt };
+
+  let args: Record<string, unknown> = {};
+  if (record.args !== undefined) {
+    const cleanArgs = sanitizePlainRecord(record.args);
+    if (!cleanArgs) return null;
+    args = cleanArgs;
+  }
+
+  let batch: PendingConfirmationCall[] | undefined;
+  if (record.batch !== undefined) {
+    if (!Array.isArray(record.batch) || record.batch.length === 0) return null;
+    const valid: PendingConfirmationCall[] = [];
+    for (const entry of record.batch) {
+      const cleanEntry = sanitizePlainRecord(entry);
+      if (!cleanEntry) return null;
+      const entryName = typeof cleanEntry.name === 'string' ? cleanEntry.name.trim() : '';
+      const entryArgs = sanitizePlainRecord(cleanEntry.args);
+      if (!entryName || !entryArgs) return null;
+      valid.push({ name: entryName, args: entryArgs });
+    }
+    batch = valid;
+  }
+  return { name, args, createdAt, ...(batch ? { batch } : {}) };
 }
 
 function parseLastTurnAt(raw: unknown): IsoTimestamp | null {

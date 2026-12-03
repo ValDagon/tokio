@@ -1628,11 +1628,13 @@ describe('RPC: неизвестные маршруты вместо фиктив
       brand: { assistantName: string };
       finance: { reserveAmount: number };
       miniapp: { tabs: string[]; accountThemes: Array<{ pattern: string; theme: string }> };
+      builtinPersonas: string[];
       personas: Array<{ id: string }>;
       summary: { activeRoutinesCount: number; totalRoutinesCount: number; presetsCount: number };
     };
     expect(baseUi.brand.assistantName).toBe(manifest.brand.assistantName);
     expect(baseUi.miniapp.tabs).toEqual(manifest.miniapp.tabs);
+    expect(baseUi.builtinPersonas).toEqual(Object.keys(manifest.prompts.personaStyles ?? {}));
     expect(baseUi.personas).toEqual([]);
 
     await saveUserPrefs(TEST_USER, {

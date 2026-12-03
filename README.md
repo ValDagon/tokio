@@ -8,7 +8,7 @@
 [![SQLite](https://img.shields.io/badge/SQLite-24%20Tables-003B57.svg)](src/lib/db/tables.ts)
 [![Mini App](https://img.shields.io/badge/Mini%20App-React%2019-61DAFB.svg)](miniapp/)
 [![Locales](https://img.shields.io/badge/i18n-EN%20%7C%20RU%20%7C%20SR%20%7C%20JA-informational.svg)](locales/)
-[![Tests](https://img.shields.io/badge/tests-2179%20%2B%2057%20passed-brightgreen.svg)](tests/)
+[![Tests](https://img.shields.io/badge/tests-2223%20%2B%2062%20passed-brightgreen.svg)](tests/)
 
 **Tokio** is an open-source personal AI assistant core engineered natively for **Telegram Serverless** (`tgcloud.ai`). It runs inside V8 isolates on an embedded 24-table SQLite database, ships a 5-tab **React 19 Telegram Mini App**, supports **4 languages out of the box** (`EN`, `RU`, `SR-Latn`, `JA`), and separates reusable core mechanics from instance personality through **declarative Level 1 Overlays**.
 
@@ -25,7 +25,7 @@
 
 1. **One Serverless Isolate for Everything (`tgcloud.ai`)**: No VPS, Docker, or external DB server — the bot, Mini App static bundle (`miniapp-dist/`), and SQLite database run inside a single V8 isolate (92 TS modules, < 50 ms response).
 2. **Two User Entry Points (Chat + Mini App)**: The chat bot handles text, voice notes, and receipt photos (20 commands and a 2-layer keyboard), while the **React 19 Telegram Mini App** (5 tabs, 4 locales) calls the exact same backend via `POST /api/rpc` with `initData` HMAC verification.
-3. **Tool-Calling Agent (`runAgent`, 75 Tools + Skills)**: Records simple expenses and tasks right away, queries live numbers for deep questions, transcribes voice (`stt.ts`), reads receipt photos (`vision.ts`), guards destructive writes (`Write-Gate`), and respects a 26s soft deadline with live progress (`⏳ Thinking…`).
+3. **Tool-Calling Agent (`runAgent`, 75 Tools + Skills)**: Records simple expenses and tasks right away, queries live numbers for deep questions, transcribes voice (`stt.ts`), routes photos/screenshots Vision-first (`vision.ts` → `formatVisionAgentContext`), disambiguates CRUD updates/deletes fail-closed by `#id`, guards destructive writes (`Write-Gate`) with humanized confirmations (`noRawToolNames` lock), and respects a 26s soft deadline with live progress (`⏳ Thinking…`).
 4. **Embedded Multi-Tenant SQLite (24 Tables)**: Every user's data is strictly isolated by `user_id` across tasks (`tasks`), accounts/expenses/debts & FX rates (`accounts`, `transactions`, `liabilities`, `fx_rates`), 5-column Kanban notes (`notes`), settings, and Lazy Cron reminders (`users`, `kv`, `due_jobs`).
 5. **Models & Keys ($2 Trial Pool + BYOK)**: New users start immediately on the shared $2 pool, and personal API keys (**Gemini, OpenAI, DeepSeek, or Anthropic**) entered in the Mini App are encrypted inside the isolate using **ChaCha20-Poly1305**.
 6. **Shared `core/` + Swappable Overlay**: The neutral engine stays identical across instances, while branding, URLs, trial limits, access flags (`publicOpenAccess`), and runtime `.md` skills live in an overlay folder (`public-overlay/` or private `overlay/`). Pushing to `ValDagon/tokio` `main` runs CI tests and deploys automatically to `<app>.tgcloud.ai`.
@@ -82,8 +82,12 @@ Without creating any private files, Tokio compiles [`example/overlay/`](example/
 ```bash
 npm run check:leaks
 npm run typecheck
-npm test
+npm test               # Layer 1 deterministic Vitest suite
 npm run build
+
+# Optional Layer 2 AI Evals (17 core cases + optional overlay cases via OVERLAY_DIR; live runAgent() + :memory: SQLite; separate from deploy gates)
+npm run eval:dry       # Offline structural check
+npm run eval           # Live LLM evaluation suite with noRawToolNames lock (requires API key)
 
 cd miniapp
 npm run lint

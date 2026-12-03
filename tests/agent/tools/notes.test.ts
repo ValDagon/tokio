@@ -673,3 +673,62 @@ describe('get_inbox_digest', () => {
     expect(outcome.content).not.toContain('Возможная задача');
   });
 });
+
+describe('идентификаторы [#id] и защита от неоднозначности дублей', () => {
+  it('search_notes включает [#<id>] в выдачу', async () => {
+    const note = await createNote(USER_A, 'Проверить договор на квартиру');
+
+    const outcome = await run('search_notes', { query: 'квартиру' });
+    expect(outcome.ok).toBe(true);
+    expect(outcome.content).toContain(`[#${note.id}]`);
+  });
+
+  it('edit_note и delete_note без note_id падают fail-closed при нескольких совпадениях и выводят [#<id>]', async () => {
+    const n1 = await createNote(USER_A, 'квартира на Врачаре');
+    const n2 = await createNote(USER_A, 'квартира на Дорчоле');
+
+    const editRes = await run('edit_note', { query: 'квартира', new_text: 'обновлено' });
+    expect(editRes.ok).toBe(false);
+    expect(editRes.content).toContain(`[#${n1.id}]`);
+    expect(editRes.content).toContain(`[#${n2.id}]`);
+
+    const delRes = await run('delete_note', { query: 'квартира' });
+    expect(delRes.ok).toBe(false);
+    expect(delRes.content).toContain(`[#${n1.id}]`);
+    expect(delRes.content).toContain(`[#${n2.id}]`);
+
+    const stored = await listNotes(USER_A);
+    expect(stored).toHaveLength(2);
+    expect(stored.every((n) => n.cleanText === null)).toBe(true);
+  });
+
+  it('edit_note и delete_note с note_id меняют и удаляют только точный note_id', async () => {
+    const n1 = await createNote(USER_A, 'квартира на Врачаре');
+    const n2 = await createNote(USER_A, 'квартира на Дорчоле');
+
+    const editRes = await run('edit_note', { note_id: n1.id, new_text: 'квартира на Врачаре (подтверждено)' });
+    expect(editRes.ok).toBe(true);
+
+    const delRes = await run('delete_note', { note_id: n2.id });
+    expect(delRes.ok).toBe(true);
+
+    const remaining = await listNotes(USER_A);
+    expect(remaining).toHaveLength(1);
+    expect(remaining[0]?.id).toBe(n1.id);
+    expect(remaining[0]?.cleanText).toBe('квартира на Врачаре (подтверждено)');
+  });
+
+  it('edit_note и delete_note отвергают дробные note_id (1.5, "1.5", "1,5") без изменения #1', async () => {
+    const n1 = await createNote(USER_A, 'Первая заметка');
+    expect(n1.id).toBe(1);
+
+    expect((await run('edit_note', { note_id: 1.5, new_text: 'бито' })).ok).toBe(false);
+    expect((await run('delete_note', { note_id: '1.5' })).ok).toBe(false);
+    expect((await run('move_note', { note_id: '1,5', column: 'idea' })).ok).toBe(false);
+
+    const stored = await listNotes(USER_A);
+    expect(stored).toHaveLength(1);
+    expect(stored[0]?.cleanText).toBeNull();
+    expect(stored[0]?.column).toBe('raw');
+  });
+});

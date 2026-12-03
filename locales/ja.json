@@ -286,11 +286,13 @@
   },
   "agent": {
     "confirm_prompt": "⚠️ 操作を確認してください: {{name}}{{detail}}\n\nまだ何も変更していません。「はい」と返信すれば実行します。",
+    "confirm_batch_trash": "⚠️ ゴミ箱への一括削除を確認してください（{{count}}件）: {{targets}}\n\nまだ何も削除していません。「はい」と返信すればゴミ箱へ移動します。",
+    "confirm_next_trash": "⚠️ 次のゴミ箱への移動を確認してください: {{targets}}\n\n前の削除はすでに完了していますが、この操作はまだ実行されていません。「はい」と返信すればゴミ箱へ移動します。",
     "confirm_expired": "⏱ 確認の有効期限が切れました。操作は実行していません。必要ならもう一度お願いします。",
     "deadline_base": "⏱ 1回のやり取りですべてを終えられず、返信するために停止しました。",
     "deadline_done_header": "停止までに実行したこと:",
     "deadline_more": "…ほか {{count}} 件は非表示。",
-    "deadline_trash_hint": "削除したものは30日間ゴミ箱にあり、復元できます (view_trash)。",
+    "deadline_trash_hint": "削除した項目は30日間ゴミ箱に保存され、復元できます。",
     "deadline_irreversible_hint": "元に戻せない操作は取り消せません — 結果を確認してください。",
     "deadline_gathered_header": "集められた内容:",
     "deadline_tail": "残りは次のメッセージで。"

@@ -17,6 +17,7 @@
  */
 
 import { getChapter, upsertChapter } from './dal/docs.js';
+import { getDefaultPersonaStyle } from './overlay.js';
 import { truncate } from './utils.js';
 import { CUSTOM_INSTRUCTIONS_SLUG } from './agent/constants.js';
 
@@ -176,7 +177,7 @@ export async function rememberRule(userId: number, rule: string): Promise<Learne
   await upsertChapter(userId, {
     slug: CUSTOM_INSTRUCTIONS_SLUG,
     title: DIRECTIVES_TITLE,
-    content: joinDirectives(next, style ?? 'mentor'),
+    content: joinDirectives(next, style ?? getDefaultPersonaStyle()),
     isPinned: true,
   });
 

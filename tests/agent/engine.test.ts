@@ -22,9 +22,11 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { getSqlite, resetDb, sqliteDDL } from '../mocks/sdk';
 import { TABLES } from '../../src/db/tables';
 import { createTableStatements } from '../../src/db/ddl';
-import { createLiability } from '../../src/lib/dal/finances';
+import { createAccount, createLiability, listAccounts } from '../../src/lib/dal/finances';
 import { createMedication, takeMedication } from '../../src/lib/dal/medications';
-import { createTask } from '../../src/lib/dal/tasks';
+import { createNote, listNotes } from '../../src/lib/dal/notes';
+import { createTask, listTasks } from '../../src/lib/dal/tasks';
+import { kvSetJson, readAgentTurnState } from '../../src/lib/dal/misc';
 import { ensureUser, updateUser } from '../../src/lib/dal/users';
 import { saveDirectives } from '../../src/lib/learning';
 import type { AgentMessage } from '../../src/types';
@@ -36,9 +38,12 @@ import {
   MAX_STEPS_CAP,
   MAX_TOOL_CALLS_PER_RUN,
   READ_ONLY_TOOL_NAMES,
+  batchTrashConfirmationPrompt,
+  confirmationPrompt,
   isRecoverableHistoryError,
   joinContinuation,
   loadAgentProfile,
+  nextTrashConfirmationPrompt,
   parseActionArgs,
   parseAgentReply,
   pendingAgentRuns,
@@ -625,7 +630,7 @@ describe('runAgent: персонализация из профиля', () => {
     expect(prompt).not.toContain('Обращайся к пользователю по имени');
   });
 
-  it('каталог инструментов попадает в промпт', async () => {
+  it('нативные инструменты уходят в tools API, а не дублируются в промпте', async () => {
     const { tools } = makeTools();
     const chat = scriptedChat(['Final Answer: ок']);
 
@@ -640,9 +645,14 @@ describe('runAgent: персонализация из профиля', () => {
     });
 
     const prompt = chat.requests[0]?.systemPrompt ?? '';
-    expect(prompt).toContain('- echo: Возвращает переданный текст как есть');
+    expect(prompt).not.toContain('КАТАЛОГ ИНСТРУМЕНТОВ:');
+    expect(prompt).not.toContain('- echo: Возвращает переданный текст как есть');
     expect(prompt).not.toContain('Аргументы: ');
-    expect(chat.requests[0]?.tools?.[0]?.parameters).toMatchObject({ type: 'object' });
+    expect(chat.requests[0]?.tools?.[0]).toMatchObject({
+      name: 'echo',
+      description: 'Возвращает переданный текст как есть',
+      parameters: { type: 'object' },
+    });
   });
 });
 
@@ -1090,7 +1100,8 @@ describe('runAgent: нативный function calling', () => {
     });
 
     expect(result.stopReason).toBe('confirm');
-    expect(result.reply).toContain('Подтвердите действие: delete_task');
+    expect(result.reply).toContain('Подтвердите действие: удаление задачи');
+    expect(result.reply).not.toContain('delete_task');
     // `get_fin_balances` после `delete_task` не должен выполняться.
     expect(events).toEqual(['list_tasks', 'add_task:купить кофе', 'search_notes']);
     expect(result.steps).toHaveLength(4);
@@ -1144,7 +1155,8 @@ describe('runAgent: подтверждение деструктивных дей
     });
 
     expect(result.stopReason).toBe('confirm');
-    expect(result.reply).toContain('Подтвердите действие: delete_task');
+    expect(result.reply).toContain('Подтвердите действие: удаление задачи');
+    expect(result.reply).not.toContain('delete_task');
     expect(result.reply).toContain('ничего не изменено');
     expect(calls()).toBe(0);
     expect(result.steps[0]).toMatchObject({ ok: false });
@@ -1791,7 +1803,8 @@ describe('runAgent: подтверждение через реальный ре�
     });
 
     expect(result.stopReason).toBe('confirm');
-    expect(result.reply).toContain('Подтвердите действие: delete_liability');
+    expect(result.reply).toContain('Подтвердите действие: удаление обязательства: ТЕСТ-ГЕЙТ');
+    expect(result.reply).not.toContain('delete_liability');
     expect(countRows('liabilities')).toBe(1);
   });
 
@@ -1860,5 +1873,458 @@ describe('runAgent: подтверждение через реальный ре�
     const trashNote = byName.get('delete_note');
     const noteProps = (trashNote?.parameters as { properties?: Record<string, unknown> }).properties;
     expect(noteProps?.confirm).toBeUndefined();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Гейт массового удаления в корзину (Track A)
+// ---------------------------------------------------------------------------
+
+describe('runAgent: массовое удаление в корзину требует подтверждения', () => {
+  beforeEach(async () => {
+    resetDb();
+    sqliteDDL(createTableStatements(TABLES));
+    await ensureUser(USER_A);
+  });
+
+  it('одиночное удаление в корзину остаётся без подтверждения', async () => {
+    await createTask(USER_A, { title: 'Позвонить в банк' });
+    await createTask(USER_A, { title: 'Оплатить интернет' });
+
+    const chat = nativeChat([
+      {
+        content: '',
+        toolCalls: [{ id: 't1', name: 'delete_task', args: { query: 'Позвонить в банк' } }],
+      },
+      { content: 'Удалил задачу.', toolCalls: [] },
+    ]);
+
+    const result = await runAgent({
+      userId: USER_A,
+      text: 'удали задачу позвонить в банк',
+      mode: 'action',
+      store: null,
+      chatFn: chat.fn,
+      profile: PROFILE,
+      now: NOW,
+      clock: () => NOW.getTime(),
+    });
+
+    expect(result.stopReason).toBe('final');
+    expect(result.steps[0]).toMatchObject({ ok: true, action: { name: 'delete_task' } });
+    const remaining = await listTasks(USER_A, { limit: 50 });
+    expect(remaining.map((t) => t.title)).toEqual(['Оплатить интернет']);
+    expect((await readAgentTurnState(USER_A, NOW.getTime())).confirmation).toBeNull();
+  });
+
+  it('два delete_task в одном шаге останавливаются на confirm до удаления и исполняются на «да»', async () => {
+    await createTask(USER_A, { title: 'Позвонить в банк' });
+    await createTask(USER_A, { title: 'Оплатить интернет' });
+
+    const firstChat = nativeChat([
+      {
+        content: '',
+        toolCalls: [
+          { id: 't1', name: 'delete_task', args: { query: 'Позвонить в банк' } },
+          { id: 't2', name: 'delete_task', args: { query: 'Оплатить интернет' } },
+        ],
+      },
+    ]);
+
+    const first = await runAgent({
+      userId: USER_A,
+      text: 'удали все задачи',
+      mode: 'action',
+      store: null,
+      chatFn: firstChat.fn,
+      profile: PROFILE,
+      now: NOW,
+      clock: () => NOW.getTime(),
+    });
+
+    expect(first.stopReason).toBe('confirm');
+    // Ни одна задача не должна быть удалена до подтверждения.
+    expect(await listTasks(USER_A, { limit: 50 })).toHaveLength(2);
+
+    const savedState = await readAgentTurnState(USER_A, NOW.getTime());
+    expect(savedState.confirmation?.batch).toHaveLength(2);
+    expect(savedState.confirmation?.batch?.map((item) => item.name)).toEqual([
+      'delete_task',
+      'delete_task',
+    ]);
+
+    const secondChat = nativeChat([{ content: 'Обе задачи удалены в корзину.', toolCalls: [] }]);
+    const second = await runAgent({
+      userId: USER_A,
+      text: 'да',
+      mode: 'action',
+      store: null,
+      chatFn: secondChat.fn,
+      profile: PROFILE,
+      now: NOW,
+      clock: () => NOW.getTime(),
+    });
+
+    expect(second.stopReason).toBe('final');
+    expect(second.steps.filter((s) => s.action?.name === 'delete_task' && s.ok)).toHaveLength(2);
+    expect(await listTasks(USER_A, { limit: 50 })).toHaveLength(0);
+    expect((await readAgentTurnState(USER_A, NOW.getTime())).confirmation).toBeNull();
+  });
+
+  it('последовательный delete_task на шаге 2 того же хода упирается в confirm до второго удаления', async () => {
+    await createTask(USER_A, { title: 'Позвонить в банк' });
+    await createTask(USER_A, { title: 'Оплатить интернет' });
+
+    const firstChat = nativeChat([
+      {
+        content: '',
+        toolCalls: [{ id: 's1', name: 'delete_task', args: { query: 'Позвонить в банк' } }],
+      },
+      {
+        content: '',
+        toolCalls: [{ id: 's2', name: 'delete_task', args: { query: 'Оплатить интернет' } }],
+      },
+    ]);
+
+    const first = await runAgent({
+      userId: USER_A,
+      text: 'удали обе задачи по очереди',
+      mode: 'action',
+      store: null,
+      chatFn: firstChat.fn,
+      profile: PROFILE,
+      now: NOW,
+      clock: () => NOW.getTime(),
+    });
+
+    expect(first.stopReason).toBe('confirm');
+    const afterFirst = await listTasks(USER_A, { limit: 50 });
+    expect(afterFirst.map((t) => t.title)).toEqual(['Оплатить интернет']);
+
+    const secondChat = nativeChat([{ content: 'Вторая задача удалена.', toolCalls: [] }]);
+    const second = await runAgent({
+      userId: USER_A,
+      text: 'да',
+      mode: 'action',
+      store: null,
+      chatFn: secondChat.fn,
+      profile: PROFILE,
+      now: NOW,
+      clock: () => NOW.getTime(),
+    });
+
+    expect(second.stopReason).toBe('final');
+    expect(await listTasks(USER_A, { limit: 50 })).toHaveLength(0);
+  });
+
+  it('массовый delete_note в одном шаге тоже требует подтверждения и не удаляет заметки', async () => {
+    await createNote(USER_A, 'Первая заметка для теста');
+    await createNote(USER_A, 'Вторая заметка для теста');
+
+    const chat = nativeChat([
+      {
+        content: '',
+        toolCalls: [
+          { id: 'n1', name: 'delete_note', args: { query: 'Первая' } },
+          { id: 'n2', name: 'delete_note', args: { query: 'Вторая' } },
+        ],
+      },
+    ]);
+
+    const result = await runAgent({
+      userId: USER_A,
+      text: 'удали все заметки',
+      mode: 'action',
+      store: null,
+      chatFn: chat.fn,
+      profile: PROFILE,
+      now: NOW,
+      clock: () => NOW.getTime(),
+    });
+
+    expect(result.stopReason).toBe('confirm');
+    expect(await listNotes(USER_A, { limit: 50 })).toHaveLength(2);
+    const savedState = await readAgentTurnState(USER_A, NOW.getTime());
+    expect(savedState.confirmation?.batch).toHaveLength(2);
+    expect(savedState.confirmation?.batch?.map((item) => item.name)).toEqual([
+      'delete_note',
+      'delete_note',
+    ]);
+  });
+
+  it('фоновый прогон отвергает массовое удаление без мутаций и без confirm; read-only блокирует replay на «да»', async () => {
+    await createTask(USER_A, { title: 'Позвонить в банк' });
+    await createTask(USER_A, { title: 'Оплатить интернет' });
+
+    const bgChat = nativeChat([
+      {
+        content: '',
+        toolCalls: [
+          { id: 'b1', name: 'delete_task', args: { query: 'Позвонить в банк', confirm: true } },
+          { id: 'b2', name: 'delete_task', args: { query: 'Оплатить интернет', confirm: true } },
+        ],
+      },
+      { content: 'Фон не может удалять задачи.', toolCalls: [] },
+    ]);
+
+    const bgRes = await runAgent({
+      userId: USER_A,
+      text: 'почисти задачи',
+      mode: 'action',
+      background: true,
+      store: null,
+      chatFn: bgChat.fn,
+      profile: PROFILE,
+      now: NOW,
+      clock: () => NOW.getTime(),
+    });
+
+    expect(bgRes.stopReason).toBe('final');
+    expect(bgRes.steps.filter((s) => s.action?.name === 'delete_task').every((s) => !s.ok)).toBe(
+      true,
+    );
+    expect(await listTasks(USER_A, { limit: 50 })).toHaveLength(2);
+    expect((await readAgentTurnState(USER_A, NOW.getTime())).confirmation).toBeNull();
+
+    // Интерактивный прогон ставит batch-confirm, а read-only ход на «да» блокирует исполнение.
+    const askChat = nativeChat([
+      {
+        content: '',
+        toolCalls: [
+          { id: 't1', name: 'delete_task', args: { query: 'Позвонить в банк' } },
+          { id: 't2', name: 'delete_task', args: { query: 'Оплатить интернет' } },
+        ],
+      },
+    ]);
+    const askRes = await runAgent({
+      userId: USER_A,
+      text: 'удали все задачи',
+      mode: 'action',
+      store: null,
+      chatFn: askChat.fn,
+      profile: PROFILE,
+      now: NOW,
+      clock: () => NOW.getTime(),
+    });
+    expect(askRes.stopReason).toBe('confirm');
+
+    const roChat = nativeChat([{ content: 'В режиме чтения удалять нельзя.', toolCalls: [] }]);
+    const roRes = await runAgent({
+      userId: USER_A,
+      text: 'да',
+      mode: 'action',
+      toolAccess: 'read-only',
+      store: null,
+      chatFn: roChat.fn,
+      profile: PROFILE,
+      now: NOW,
+      clock: () => NOW.getTime(),
+    });
+
+    expect(roRes.steps.filter((s) => s.action !== null)).toHaveLength(0);
+    expect(await listTasks(USER_A, { limit: 50 })).toHaveLength(2);
+    expect((await readAgentTurnState(USER_A, NOW.getTime())).confirmation).toBeNull();
+  });
+
+  it('интерактивный LLM с confirm: true на двух delete_task в одном шаге всё равно блокируется (0 удалено)', async () => {
+    await createTask(USER_A, { title: 'Позвонить в банк' });
+    await createTask(USER_A, { title: 'Оплатить интернет' });
+
+    const chat = nativeChat([
+      {
+        content: '',
+        toolCalls: [
+          { id: 't1', name: 'delete_task', args: { query: 'Позвонить в банк', confirm: true } },
+          { id: 't2', name: 'delete_task', args: { query: 'Оплатить интернет', confirm: true } },
+        ],
+      },
+    ]);
+
+    const result = await runAgent({
+      userId: USER_A,
+      text: 'удали обе задачи прямо сейчас',
+      mode: 'action',
+      store: null,
+      chatFn: chat.fn,
+      profile: PROFILE,
+      now: NOW,
+      clock: () => NOW.getTime(),
+    });
+
+    expect(result.stopReason).toBe('confirm');
+    expect(result.reply).toContain('массовое удаление в корзину (2)');
+    expect(result.reply).toContain('Пока ничего не удалено');
+    expect(await listTasks(USER_A, { limit: 50 })).toHaveLength(2);
+    const savedState = await readAgentTurnState(USER_A, NOW.getTime());
+    expect(savedState.confirmation?.batch).toHaveLength(2);
+    expect(savedState.confirmation?.batch?.every((c) => !('confirm' in c.args))).toBe(true);
+  });
+
+  it('интерактивный LLM с confirm: true на 2-м последовательном delete_task блокируется и показывает confirm_next_trash', async () => {
+    await createTask(USER_A, { title: 'Позвонить в банк' });
+    await createTask(USER_A, { title: 'Оплатить интернет' });
+
+    const chat = nativeChat([
+      {
+        content: '',
+        toolCalls: [{ id: 's1', name: 'delete_task', args: { query: 'Позвонить в банк' } }],
+      },
+      {
+        content: '',
+        toolCalls: [
+          { id: 's2', name: 'delete_task', args: { query: 'Оплатить интернет', confirm: true } },
+        ],
+      },
+    ]);
+
+    const result = await runAgent({
+      userId: USER_A,
+      text: 'удали обе задачи по очереди',
+      mode: 'action',
+      store: null,
+      chatFn: chat.fn,
+      profile: PROFILE,
+      now: NOW,
+      clock: () => NOW.getTime(),
+    });
+
+    expect(result.stopReason).toBe('confirm');
+    // Первое удаление выполнено, второе заблокировано до подтверждения.
+    expect((await listTasks(USER_A, { limit: 50 })).map((t) => t.title)).toEqual([
+      'Оплатить интернет',
+    ]);
+    expect(result.reply).toContain('Предыдущее удаление уже выполнено');
+    expect(result.reply).not.toContain('Пока ничего не удалено');
+    expect(result.reply).toContain('удаление задачи: Оплатить интернет');
+    expect(result.reply).not.toContain('delete_task');
+  });
+
+  it('текстовый ReAct fallback с confirm: true на 2-м последовательном delete_task тоже блокируется', async () => {
+    await createTask(USER_A, { title: 'Позвонить в банк' });
+    await createTask(USER_A, { title: 'Оплатить интернет' });
+
+    const chat = scriptedChat([
+      'Action: delete_task\nAction Input: {"query": "Позвонить в банк"}',
+      'Action: delete_task\nAction Input: {"query": "Оплатить интернет", "confirm": true}',
+    ]);
+
+    const result = await runAgent({
+      userId: USER_A,
+      text: 'удали по очереди',
+      mode: 'action',
+      store: null,
+      chatFn: chat.fn,
+      profile: PROFILE,
+      now: NOW,
+      clock: () => NOW.getTime(),
+    });
+
+    expect(result.stopReason).toBe('confirm');
+    expect((await listTasks(USER_A, { limit: 50 })).map((t) => t.title)).toEqual([
+      'Оплатить интернет',
+    ]);
+    expect(result.reply).toContain('Предыдущее удаление уже выполнено');
+  });
+
+  it('смешанный вызов [delete_task, delete_account] и частичный отказ при batch replay на «да»', async () => {
+    await createTask(USER_A, { title: 'Позвонить в банк' });
+    await createAccount(USER_A, { name: 'Main', currency: 'EUR', initialBalanceCents: 50_000 });
+
+    // 1) Смешанный ход модели: одиночный delete_task исполняется, delete_account стопорится на confirm.
+    const mixedChat = nativeChat([
+      {
+        content: '',
+        toolCalls: [
+          { id: 'm1', name: 'delete_task', args: { query: 'Позвонить в банк' } },
+          { id: 'm2', name: 'delete_account', args: { account_name: 'Main' } },
+        ],
+      },
+    ]);
+    const mixedRes = await runAgent({
+      userId: USER_A,
+      text: 'удали задачу и счёт Main',
+      mode: 'action',
+      store: null,
+      chatFn: mixedChat.fn,
+      profile: PROFILE,
+      now: NOW,
+      clock: () => NOW.getTime(),
+    });
+    expect(mixedRes.stopReason).toBe('confirm');
+    expect(mixedRes.steps[0]).toMatchObject({ ok: true, action: { name: 'delete_task' } });
+    expect(mixedRes.steps[1]).toMatchObject({ ok: false, action: { name: 'delete_account' } });
+    expect(await listAccounts(USER_A)).toHaveLength(1);
+
+    // 2) Batch replay [delete_task(1), delete_account(Missing)] с частичным отказом при «да».
+    await createTask(USER_A, { title: 'Сдать отчёт' });
+    await kvSetJson(`agent_turn:v1:${USER_A}`, {
+      lastTurnAt: NOW.toISOString(),
+      confirmation: {
+        name: 'delete_task',
+        args: { query: 'Сдать отчёт' },
+        createdAt: NOW.toISOString(),
+        batch: [
+          { name: 'delete_task', args: { query: 'Сдать отчёт' } },
+          { name: 'delete_account', args: { account_name: 'NonExistentAccount' } },
+        ],
+      },
+    });
+
+    const replayChat = nativeChat([
+      { content: 'Задачу удалил, но счёт не найден.', toolCalls: [] },
+    ]);
+    const replayRes = await runAgent({
+      userId: USER_A,
+      text: 'да',
+      mode: 'action',
+      store: null,
+      chatFn: replayChat.fn,
+      profile: PROFILE,
+      now: NOW,
+      clock: () => NOW.getTime(),
+    });
+
+    expect(replayRes.stopReason).toBe('final');
+    expect(replayRes.steps[0]).toMatchObject({ ok: true, action: { name: 'delete_task' } });
+    expect(replayRes.steps[1]).toMatchObject({ ok: false, action: { name: 'delete_account' } });
+    expect(await listTasks(USER_A, { limit: 50 })).toHaveLength(0);
+    expect(await listAccounts(USER_A)).toHaveLength(1);
+    expect((await readAgentTurnState(USER_A, NOW.getTime())).confirmation).toBeNull();
+  });
+
+  it('formatTrashTarget не выводит #null/# и обрезает длинные метки на 80 символах', () => {
+    const longQuery = 'а'.repeat(120);
+    const batchPrompt = batchTrashConfirmationPrompt(
+      [
+        { name: 'delete_task', args: { task_id: null } },
+        { name: 'delete_task', args: { id: '   ' } },
+        { name: 'delete_task', args: { task_id: 42 } },
+        { name: 'delete_note', args: { query: longQuery } },
+      ],
+      'ru',
+    );
+    expect(batchPrompt).not.toContain('#null');
+    expect(batchPrompt).not.toContain('(#)');
+    expect(batchPrompt).toContain('удаление задачи: #42');
+    expect(batchPrompt).toContain(`удаление заметки: ${'а'.repeat(77)}...`);
+    expect(batchPrompt).not.toContain('delete_task');
+    expect(batchPrompt).not.toContain('delete_note');
+
+    const nextPrompt = nextTrashConfirmationPrompt(
+      [{ name: 'delete_task', args: { query: 'Оплатить интернет' } }],
+      'en',
+    );
+    expect(nextPrompt).toContain('delete task: Оплатить интернет');
+    expect(nextPrompt).not.toContain('delete_task');
+    expect(nextPrompt).toContain('The previous deletion has already been done');
+  });
+
+  it('confirmationPrompt не выводит [object Object] при объектном target в manage_*', () => {
+    const prompt = confirmationPrompt(
+      'manage_skills',
+      { action: 'install', skill_id: { nested: true } },
+      'ru',
+    );
+    expect(prompt).not.toContain('[object Object]');
   });
 });

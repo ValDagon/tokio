@@ -27,6 +27,7 @@ import {
   AGENT_TURN_KEY_PREFIX,
   PENDING_CONFIRM_TTL_MS,
   kvGetJson,
+  kvSet,
   kvSetJson,
   readAgentTurnState,
   type PendingConfirmation,
@@ -160,7 +161,8 @@ describe('подтверждение живёт в kv', () => {
     const result = await askDelete();
 
     expect(result.stopReason).toBe('confirm');
-    expect(result.reply).toContain('delete_liability');
+    expect(result.reply).toContain('удаление обязательства');
+    expect(result.reply).not.toContain('delete_liability');
     // Данные не тронуты: вопрос — это вопрос, а не половинчатое удаление.
     expect(await listLiabilities(USER)).toHaveLength(1);
 
@@ -304,5 +306,78 @@ describe('подтверждение живёт в kv', () => {
     expect(result.steps.filter((step) => step.action !== null)).toHaveLength(0);
     expect(await listLiabilities(USER)).toHaveLength(1);
     expect((await rawState(USER))?.confirmation).toBeNull();
+  });
+
+  it('битый batch или не-объектные args проваливаются в null (fail-closed) и вырезают prototype keys', async () => {
+    await seedLiability();
+
+    // 1. Битая запись в batch (одна валидная, одна битая) -> вся confirmation = null.
+    await kvSetJson(turnKey(USER), {
+      lastTurnAt: null,
+      confirmation: {
+        name: 'delete_liability',
+        args: { liability_name: LIABILITY },
+        createdAt: new Date(NOW_MS).toISOString(),
+        batch: [
+          { name: 'delete_liability', args: { liability_name: LIABILITY } },
+          { name: '', args: { liability_name: 'X' } },
+        ],
+      },
+    });
+    expect((await readAgentTurnState(USER, NOW_MS)).confirmation).toBeNull();
+
+    const corruptedBatchReply = await replyWith('да');
+    expect(corruptedBatchReply.steps.filter((step) => step.action !== null)).toHaveLength(0);
+    expect(await listLiabilities(USER)).toHaveLength(1);
+
+    // 2. Пустой batch -> null.
+    await kvSetJson(turnKey(USER), {
+      lastTurnAt: null,
+      confirmation: {
+        name: 'delete_liability',
+        args: { liability_name: LIABILITY },
+        createdAt: new Date(NOW_MS).toISOString(),
+        batch: [],
+      },
+    });
+    expect((await readAgentTurnState(USER, NOW_MS)).confirmation).toBeNull();
+
+    // 3. Не-объектные args -> null.
+    await kvSetJson(turnKey(USER), {
+      lastTurnAt: null,
+      confirmation: {
+        name: 'delete_liability',
+        args: 'not-an-object',
+        createdAt: new Date(NOW_MS).toISOString(),
+      },
+    });
+    expect((await readAgentTurnState(USER, NOW_MS)).confirmation).toBeNull();
+
+    // 4. Сырой JSON с __proto__ / constructor / prototype очищает опасные ключи.
+    await kvSet(
+      turnKey(USER),
+      JSON.stringify({
+        lastTurnAt: null,
+        confirmation: {
+          name: 'delete_liability',
+          args: JSON.parse(
+            `{"liability_name":"${LIABILITY}","__proto__":{"polluted":true},"constructor":"bad","prototype":"bad"}`,
+          ),
+          createdAt: new Date(NOW_MS).toISOString(),
+          batch: [
+            {
+              name: 'delete_liability',
+              args: JSON.parse(
+                `{"liability_name":"${LIABILITY}","__proto__":{"polluted":true},"constructor":"bad"}`,
+              ),
+            },
+          ],
+        },
+      }),
+    );
+    const sanitized = await readAgentTurnState(USER, NOW_MS);
+    expect(sanitized.confirmation).not.toBeNull();
+    expect(Object.keys(sanitized.confirmation!.args)).toEqual(['liability_name']);
+    expect(Object.keys(sanitized.confirmation!.batch![0]!.args)).toEqual(['liability_name']);
   });
 });

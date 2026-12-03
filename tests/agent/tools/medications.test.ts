@@ -463,3 +463,52 @@ describe('delete_medication', () => {
     expect(await listMedications(USER_B)).toHaveLength(1);
   });
 });
+
+describe('идентификаторы [#id] и защита от неоднозначности дублей', () => {
+  it('get_medications_today включает [#<id>] в выдачу', async () => {
+    const med = await seedMagnesium(USER_A);
+
+    const outcome = await run('get_medications_today', {});
+    expect(outcome.ok).toBe(true);
+    expect(outcome.content).toContain(`[#${med.id}]`);
+  });
+
+  it('update_medication без medication_id падает fail-closed при дублях и перечисляет [#<id>]', async () => {
+    const m1 = await seedMagnesium(USER_A, { name: 'Магний', dosage: '200 мг' });
+    const m2 = await seedMagnesium(USER_A, { name: 'Магний', dosage: '400 мг' });
+
+    const ambiguous = await run('update_medication', { name: 'Магний', dosage: '500 мг' });
+    expect(ambiguous.ok).toBe(false);
+    expect(ambiguous.content).toContain(`[#${m1.id}]`);
+    expect(ambiguous.content).toContain(`[#${m2.id}]`);
+
+    const stored = await listMedications(USER_A);
+    expect(stored.find((m) => m.id === m1.id)?.dosage).toBe('200 мг');
+    expect(stored.find((m) => m.id === m2.id)?.dosage).toBe('400 мг');
+  });
+
+  it('update_medication с medication_id обновляет только указанный ID', async () => {
+    const m1 = await seedMagnesium(USER_A, { name: 'Магний', dosage: '200 мг' });
+    const m2 = await seedMagnesium(USER_A, { name: 'Магний', dosage: '400 мг' });
+
+    const updated = await run('update_medication', { medication_id: m2.id, dosage: '500 мг' });
+    expect(updated.ok).toBe(true);
+
+    const stored = await listMedications(USER_A);
+    expect(stored.find((m) => m.id === m1.id)?.dosage).toBe('200 мг');
+    expect(stored.find((m) => m.id === m2.id)?.dosage).toBe('500 мг');
+  });
+
+  it('update_medication отвергает дробные medication_id (1.5, "1.5", "1,5") без изменения #1', async () => {
+    const m1 = await seedMagnesium(USER_A, { name: 'Магний', dosage: '200 мг' });
+    expect(m1.id).toBe(1);
+
+    expect((await run('update_medication', { medication_id: 1.5, dosage: '999 мг' })).ok).toBe(false);
+    expect((await run('update_medication', { medication_id: '1.5', dosage: '999 мг' })).ok).toBe(false);
+    expect((await run('delete_medication', { medication_id: '1,5' })).ok).toBe(false);
+
+    const stored = await listMedications(USER_A);
+    expect(stored).toHaveLength(1);
+    expect(stored[0]?.dosage).toBe('200 мг');
+  });
+});

@@ -17,14 +17,16 @@ import {
   DollarSign,
 } from 'lucide-react';
 import type { UserSettings, OnboardingPayload } from '../types';
-import { completeOnboarding } from '../api';
+import { DEFAULT_UI_CONFIG, completeOnboarding } from '../api';
 import { useI18n } from '../i18n/index';
+import { resolvePersonaPresets } from '../utils';
 
 export interface OnboardingModalProps {
   initialSettings: UserSettings;
   onComplete: (updatedSettings: UserSettings) => Promise<void> | void;
   triggerHaptic?: (type?: 'light' | 'medium' | 'success') => void;
   assistantName?: string;
+  builtinPersonas?: readonly string[];
 }
 
 const CURRENCY_OPTIONS = [
@@ -43,11 +45,19 @@ const TIMEZONE_PRESETS = [
   'Asia/Almaty',
 ] as const;
 
-interface PersonaChoice {
-  id: string;
-  title: string;
-  desc: string;
-  icon: React.ReactNode;
+function getPersonaIcon(id: string) {
+  switch (id) {
+    case 'mentor':
+      return <HeartHandshake size={18} color="var(--accent-color)" />;
+    case 'strategist':
+      return <Zap size={18} color="var(--accent-color)" />;
+    case 'calm_partner':
+      return <GraduationCap size={18} color="var(--accent-color)" />;
+    case 'concise':
+      return <Brain size={18} color="var(--accent-color)" aria-hidden="true" />;
+    default:
+      return <Sparkles size={18} color="var(--accent-color)" aria-hidden="true" />;
+  }
 }
 
 export const OnboardingModal: React.FC<OnboardingModalProps> = ({
@@ -55,35 +65,15 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
   onComplete,
   triggerHaptic,
   assistantName = 'Tokio',
+  builtinPersonas = DEFAULT_UI_CONFIG.builtinPersonas,
 }) => {
   const { t } = useI18n();
 
-  const personaChoices: PersonaChoice[] = [
-    {
-      id: 'mentor',
-      title: t('personas.mentorTitle'),
-      desc: t('personas.mentorDesc'),
-      icon: <HeartHandshake size={18} color="var(--accent-color)" />,
-    },
-    {
-      id: 'strategist',
-      title: t('personas.strategistTitle'),
-      desc: t('personas.strategistDesc'),
-      icon: <Zap size={18} color="var(--accent-color)" />,
-    },
-    {
-      id: 'calm_partner',
-      title: t('personas.calmPartnerTitle'),
-      desc: t('personas.calmPartnerDesc'),
-      icon: <GraduationCap size={18} color="var(--accent-color)" />,
-    },
-    {
-      id: 'concise',
-      title: t('personas.conciseTitle'),
-      desc: t('personas.conciseDesc'),
-      icon: <Brain size={18} color="var(--accent-color)" aria-hidden="true" />,
-    },
-  ];
+  const personaChoices = resolvePersonaPresets(
+    builtinPersonas ?? DEFAULT_UI_CONFIG.builtinPersonas,
+    undefined,
+    t
+  );
 
   const starterAccountOptions = [
     {
@@ -122,7 +112,9 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
   const [name, setName] = useState(telegramFirstName || initialSettings.name || '');
   const [baseCurrency, setBaseCurrency] = useState(initialSettings.base_currency || 'EUR');
   const [timezone, setTimezone] = useState(initialSettings.timezone || detectedTz);
-  const [personaStyle, setPersonaStyle] = useState(initialSettings.persona_style || 'mentor');
+  const [personaStyle, setPersonaStyle] = useState(
+    initialSettings.persona_style || personaChoices[0]?.id || 'mentor'
+  );
   const [starterAccounts, setStarterAccounts] = useState<string[]>(['card', 'cash']);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -423,94 +415,96 @@ export const OnboardingModal: React.FC<OnboardingModalProps> = ({
             />
           </div>
 
-          {/* 4. Persona Style */}
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <label
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 6,
-                fontSize: 13,
-                fontWeight: 600,
-                color: 'var(--text-primary)',
-              }}
-            >
-              <Sparkles size={15} color="var(--accent-color)" aria-hidden="true" />
-              <span>{t('onboarding.personaLabel')}</span>
-            </label>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
-              {personaChoices.map((p) => {
-                const isSelected = personaStyle === p.id;
-                return (
-                  <button
-                    key={p.id}
-                    type="button"
-                    onClick={() => {
-                      triggerHaptic?.('light');
-                      setPersonaStyle(p.id);
-                    }}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'flex-start',
-                      gap: 10,
-                      padding: '10px 12px',
-                      borderRadius: 'var(--radius-md, 10px)',
-                      background: isSelected
-                        ? 'rgba(245, 158, 11, 0.09)'
-                        : 'rgba(255, 255, 255, 0.03)',
-                      border: isSelected
-                        ? '1px solid var(--accent-color, #f59e0b)'
-                        : '1px solid var(--border-hairline, rgba(255, 255, 255, 0.08))',
-                      cursor: 'pointer',
-                      textAlign: 'left',
-                      transition: 'all 0.15s ease',
-                    }}
-                  >
-                    <div style={{ marginTop: 2, flexShrink: 0 }}>{p.icon}</div>
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <div
-                        style={{
-                          fontSize: 13,
-                          fontWeight: 600,
-                          color: isSelected ? 'var(--accent-color)' : 'var(--text-primary)',
-                          marginBottom: 2,
-                        }}
-                      >
-                        {p.title}
+          {/* 4. Persona Style (shown only when >1 persona choice is available) */}
+          {personaChoices.length > 1 && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              <label
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  fontSize: 13,
+                  fontWeight: 600,
+                  color: 'var(--text-primary)',
+                }}
+              >
+                <Sparkles size={15} color="var(--accent-color)" aria-hidden="true" />
+                <span>{t('onboarding.personaLabel')}</span>
+              </label>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 7 }}>
+                {personaChoices.map((p) => {
+                  const isSelected = personaStyle === p.id;
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic?.('light');
+                        setPersonaStyle(p.id);
+                      }}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'flex-start',
+                        gap: 10,
+                        padding: '10px 12px',
+                        borderRadius: 'var(--radius-md, 10px)',
+                        background: isSelected
+                          ? 'rgba(245, 158, 11, 0.09)'
+                          : 'rgba(255, 255, 255, 0.03)',
+                        border: isSelected
+                          ? '1px solid var(--accent-color, #f59e0b)'
+                          : '1px solid var(--border-hairline, rgba(255, 255, 255, 0.08))',
+                        cursor: 'pointer',
+                        textAlign: 'left',
+                        transition: 'all 0.15s ease',
+                      }}
+                    >
+                      <div style={{ marginTop: 2, flexShrink: 0 }}>{getPersonaIcon(p.id)}</div>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div
+                          style={{
+                            fontSize: 13,
+                            fontWeight: 600,
+                            color: isSelected ? 'var(--accent-color)' : 'var(--text-primary)',
+                            marginBottom: 2,
+                          }}
+                        >
+                          {p.title}
+                        </div>
+                        <div
+                          style={{
+                            fontSize: 12,
+                            color: 'var(--text-secondary)',
+                            lineHeight: 1.35,
+                          }}
+                        >
+                          {p.desc}
+                        </div>
                       </div>
-                      <div
-                        style={{
-                          fontSize: 12,
-                          color: 'var(--text-secondary)',
-                          lineHeight: 1.35,
-                        }}
-                      >
-                        {p.desc}
-                      </div>
-                    </div>
-                    {isSelected && (
-                      <span
-                        style={{
-                          width: 18,
-                          height: 18,
-                          borderRadius: '50%',
-                          background: 'var(--accent-color)',
-                          color: 'var(--accent-text, #0a0b0e)',
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          flexShrink: 0,
-                          marginTop: 2,
-                        }}
-                      >
-                        <Check size={12} strokeWidth={3} aria-hidden="true" />
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
+                      {isSelected && (
+                        <span
+                          style={{
+                            width: 18,
+                            height: 18,
+                            borderRadius: '50%',
+                            background: 'var(--accent-color)',
+                            color: 'var(--accent-text, #0a0b0e)',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            flexShrink: 0,
+                            marginTop: 2,
+                          }}
+                        >
+                          <Check size={12} strokeWidth={3} aria-hidden="true" />
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-          </div>
+          )}
 
           {/* 5. Starter Accounts */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>

@@ -88,7 +88,7 @@ async function getRunwayForecast(args: ToolArgs, ctx: ToolContext): Promise<Tool
       for (const payment of result.upcomingPayments) {
         const day = payment.paymentDay === null ? '' : ` (${payment.paymentDay}-е число)`;
         lines.push(
-          `• ${payment.name}: ${formatMoney(payment.monthlyPaymentCents, payment.currency)} (~${formatCents(payment.amountEurCents)} €)${day}`,
+          `• ${payment.name}: ${formatMoney(payment.monthlyPaymentCents, payment.currency)} (~${formatCents(payment.amountEurCents)} €)${day} [#${payment.id}]`,
         );
       }
     }
