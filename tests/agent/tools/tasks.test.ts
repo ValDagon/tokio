@@ -174,7 +174,7 @@ describe('set_reminder', () => {
     expect(data.recurrence).toBeNull();
 
     expect(outcome.content).toBe(
-      '⏰ Напоминание установлено! Я пришлю уведомление в Telegram 16.03.2026 в 09:00 по задаче: «Позвонить маме».',
+      '⏰ Напоминание установлено! Я пришлю уведомление в Telegram <tg-time unix="1773648000" format="dt">16.03.2026 в 09:00</tg-time> по задаче: «Позвонить маме».',
     );
   });
 

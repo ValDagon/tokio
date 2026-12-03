@@ -219,6 +219,12 @@ declare module 'sdk/api' {
     answerCallbackQuery(params?: Record<string, any>): Promise<any>;
     sendChatAction(params?: Record<string, any>): Promise<any>;
     deleteMessage(params?: Record<string, any>): Promise<any>;
+    createForumTopic(params?: Record<string, any>): Promise<any>;
+    editForumTopic(params?: Record<string, any>): Promise<any>;
+    closeForumTopic(params?: Record<string, any>): Promise<any>;
+    reopenForumTopic(params?: Record<string, any>): Promise<any>;
+    deleteForumTopic(params?: Record<string, any>): Promise<any>;
+    sendMessageDraft(params?: Record<string, any>): Promise<any>;
     getFileContent(fileId: string | { file_id: string }): Promise<Uint8Array>;
   }
 

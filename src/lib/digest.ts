@@ -19,6 +19,7 @@ import { monthUsage } from './dal/misc';
 import { listNotes } from './dal/notes';
 import { listCategories, listTasks } from './dal/tasks';
 import { getUser } from './dal/users';
+import { formatTelegramTime } from './markdown';
 import { DIGEST_SECTION_IDS, loadUserPrefs, type DigestSectionId, type UserPrefs } from './prefs';
 import { calculateRunway } from './runway';
 import type { LiabilityRow } from './types';
@@ -28,6 +29,7 @@ import {
   formatCents,
   formatMoney,
   monthKey,
+  timeKey,
   toCents,
   zonedParts,
 } from './utils';
@@ -109,6 +111,46 @@ function compareIso(left: string | null, right: string | null): number {
   const b = right ?? '';
   if (a === b) return 0;
   return a < b ? -1 : 1;
+}
+
+function formatTaskDueHint(
+  dueAt: string | null,
+  today: string,
+  timeZone: string,
+): string {
+  if (!dueAt) return '';
+  const due = new Date(dueAt);
+  if (Number.isNaN(due.getTime())) return '';
+  const dueDay = dateKey(due, timeZone);
+  if (dueDay === today) {
+    const parts = zonedParts(due, timeZone);
+    if (parts.hour !== 0 || parts.minute !== 0) {
+      return ` · ${formatTelegramTime(due, timeKey(due, timeZone), 't')}`;
+    }
+    return '';
+  }
+  if (dueDay < today) {
+    return ` · ${formatTelegramTime(`${dueDay}T12:00:00Z`, formatReviewDay(dueDay), 'd')}`;
+  }
+  return '';
+}
+
+function nextPaymentDayKey(paymentDay: number, now: Date, timeZone: string): string {
+  const parts = zonedParts(now, timeZone);
+  const today = dateKey(now, timeZone);
+  const candidates = [
+    { year: parts.year, month: parts.month },
+    parts.month === 12
+      ? { year: parts.year + 1, month: 1 }
+      : { year: parts.year, month: parts.month + 1 },
+  ];
+  for (const { year, month } of candidates) {
+    const clamped = Math.min(paymentDay, daysInMonth(year, month));
+    const candidate = `${year}-${pad2(month)}-${pad2(clamped)}`;
+    if (candidate >= today) return candidate;
+  }
+  const clamped = Math.min(paymentDay, daysInMonth(parts.year, parts.month));
+  return `${parts.year}-${pad2(parts.month)}-${pad2(clamped)}`;
 }
 
 function taskCategoryTag(task: TaskRow, categories: Map<number, CategoryRow>): string {
@@ -249,7 +291,13 @@ export async function buildMorningDigest(userId: number, opts: DigestOptions = {
 
     if (dueToday.length > 0) {
       for (const task of dueToday) {
-        lines.push(`• ${task.title}${taskCategoryTag(task, categoriesById)}`);
+        lines.push(
+          `• ${task.title}${taskCategoryTag(task, categoriesById)}${formatTaskDueHint(
+            task.dueAt,
+            today,
+            timeZone,
+          )}`,
+        );
       }
     } else {
       // Fallback: корневые задачи со сроком сегодня/просроченным/без срока.
@@ -277,7 +325,13 @@ export async function buildMorningDigest(userId: number, opts: DigestOptions = {
 
       if (fallback.length > 0) {
         for (const entry of fallback) {
-          lines.push(`• ${entry.task.title}${taskCategoryTag(entry.task, categoriesById)}`);
+          lines.push(
+            `• ${entry.task.title}${taskCategoryTag(entry.task, categoriesById)}${formatTaskDueHint(
+              entry.task.dueAt,
+              today,
+              timeZone,
+            )}`,
+          );
         }
       } else {
         lines.push('• Все приоритетные задачи закрыты! Свободный день или восстановление ресурса.');
@@ -342,10 +396,18 @@ export async function buildMorningDigest(userId: number, opts: DigestOptions = {
 
       const nearest = runway.upcomingPayments[0];
       if (nearest) {
+        const nearestDateHint =
+          nearest.paymentDay !== null
+            ? ` (${formatTelegramTime(
+                `${nextPaymentDayKey(nearest.paymentDay, now, timeZone)}T12:00:00Z`,
+                `${nearest.paymentDay}-е число`,
+                'd',
+              )})`
+            : '';
         lines.push(
           `• 💳 **Ближайший платёж:** ${escapeHtml(nearest.name)} — ` +
             `${formatCents(nearest.monthlyPaymentCents).replace(/,00$/, '')} ${nearest.currency}` +
-            (nearest.paymentDay !== null ? ` (${nearest.paymentDay}-е число)` : ''),
+            nearestDateHint,
         );
       }
     }
@@ -469,7 +531,11 @@ export function buildLiabilityReviewMessage(items: readonly LiabilityReviewItem[
         : item.liability.amountCents;
     lines.push(
       `${index + 1}. <b>${escapeHtml(item.liability.name)}</b> — ` +
-        `${formatMoney(amount, item.liability.currency)} · ${formatReviewDay(item.dueKey)}`,
+        `${formatMoney(amount, item.liability.currency)} · ${formatTelegramTime(
+          `${item.dueKey}T12:00:00Z`,
+          formatReviewDay(item.dueKey),
+          'd',
+        )}`,
     );
   });
   lines.push('');

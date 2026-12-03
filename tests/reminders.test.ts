@@ -305,7 +305,7 @@ describe('reminders: обязательства', () => {
     expect(message.params.chat_id).toBe(USER);
     expect(String(message.params.text)).toContain('Аренда');
     expect(String(message.params.text)).toContain('€450,00');
-    expect(String(message.params.text)).toContain('13.11.2026');
+    expect(String(message.params.text)).toContain('<tg-time unix="1794571200" format="d">13.11.2026</tg-time>');
     expect(message.params.parse_mode).toBe('HTML');
 
     const keyboard = message.params.reply_markup as {
@@ -826,6 +826,17 @@ describe('reminders: сообщение', () => {
       'task_done:42',
       'task_snooze:42:60',
     ]);
+  });
+
+  it('оборачивает срок напоминания в <tg-time format="dt">', async () => {
+    const task = await createTask(USER, {
+      title: 'Встреча',
+      dueAt: '2026-11-10T18:00:00.000Z',
+    });
+
+    const text = buildReminderText(task, 'Europe/Berlin');
+
+    expect(text).toContain('<tg-time unix="1794333600" format="dt">10.11.2026 19:00</tg-time>');
   });
 });
 

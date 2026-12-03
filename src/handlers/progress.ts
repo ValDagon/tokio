@@ -36,6 +36,7 @@ import { api } from 'sdk';
 import type { AgentProgressEvent } from '../lib/agent/engine.js';
 import { PROGRESS_SHOW_AFTER_MS } from '../lib/agent/engine.js';
 import { kvDelete, kvGetJson, kvSetJson, patchTurnTrace, readTurnTrace } from '../lib/dal/misc.js';
+import { currentReplyThreadId } from '../lib/reply_turn.js';
 import { safeEdit, safeSendMessage, signalChatAction } from './formatting.js';
 import { getMainKeyboard } from './keyboards.js';
 
@@ -162,6 +163,8 @@ export interface TurnProgressOptions {
   chatId: number;
   /** Кому показать эфемерную строку (`receiver_user_id`). */
   userId: number;
+  /** Ветка топика (`undefined` — наследовать текущий ход, `null` — явно General). */
+  threadId?: number | null;
   /** Часы; подменяются в тестах — в изоляте нет таймеров. */
   now?: () => number;
 }
@@ -196,7 +199,8 @@ function messageIdOf(result: unknown): number | null {
 }
 
 /** Ключ `kv` с открытой строкой прогресса: по нему гасится строка мёртвого хода. */
-const staleKey = (chatId: number): string => `turn_progress:${chatId}`;
+const staleKey = (chatId: number, threadId: number | null): string =>
+  threadId !== null ? `turn_progress:${chatId}:t${threadId}` : `turn_progress:${chatId}`;
 
 interface StaleProgress {
   chatId: number;
@@ -210,16 +214,17 @@ interface StaleProgress {
  * навсегда: убитый изолят не выполняет ни `finish()`, ни `finally`. Уборка идёт
  * в начале следующего хода этого чата, других фоновых процессов в изоляте нет.
  */
-async function sweepStaleProgress(chatId: number): Promise<void> {
+async function sweepStaleProgress(chatId: number, threadId: number | null): Promise<void> {
+  const key = staleKey(chatId, threadId);
   try {
-    const stale = await kvGetJson<StaleProgress | null>(staleKey(chatId), null);
+    const stale = await kvGetJson<StaleProgress | null>(key, null);
     if (!stale || typeof stale.messageId !== 'number') return;
     try {
       await api.deleteMessage({ chat_id: chatId, message_id: stale.messageId });
     } catch {
       // Строка уже исчезла (эфемерная погасла сама) — запись всё равно чистим.
     }
-    await kvDelete(staleKey(chatId));
+    await kvDelete(key);
   } catch {
     // Уборка — украшение: сбой хранилища не должен ломать ход
   }
@@ -233,11 +238,25 @@ async function sweepStaleProgress(chatId: number): Promise<void> {
  */
 export function startTurnProgress(options: TurnProgressOptions): TurnProgress {
   const { chatId, userId } = options;
+  const effectiveThreadId: number | null =
+    options.threadId === null
+      ? null
+      : typeof options.threadId === 'number' &&
+          Number.isInteger(options.threadId) &&
+          options.threadId > 0
+        ? options.threadId
+        : options.threadId === undefined
+          ? currentReplyThreadId()
+          : null;
+  const threadParams =
+    effectiveThreadId !== null ? { message_thread_id: effectiveThreadId } : {};
   const now = options.now ?? (() => Date.now());
   const startedAt = now();
+  const draftId = (Math.trunc(startedAt) & 0x7fffffff) || 1;
 
   let visible = false;
-  /** Оба способа отправки отказали: больше не пытаемся, ход идёт дальше. */
+  let usingDraft = false;
+  /** Все способы отправки отказали: больше не пытаемся, ход идёт дальше. */
   let unavailable = false;
   /** Параллельные стадии батча не должны открыть две строки сразу. */
   let busy = false;
@@ -261,14 +280,17 @@ export function startTurnProgress(options: TurnProgressOptions): TurnProgress {
     // Ответ Bot API не ждём: отменить зависший запрос в изоляте нечем (нет ни
     // `setTimeout`, ни `AbortController`), а «печатает…» — не часть ответа.
     // Ожидание подвисшего сигнала убило бы ход, который ещё может ответить.
-    signalChatAction(chatId, 'typing');
+    signalChatAction(chatId, 'typing', effectiveThreadId);
   };
 
   /** Запоминает открытую строку, чтобы следующий ход мог её погасить. */
   const remember = async (id: number | null): Promise<void> => {
     if (id === null) return;
     try {
-      await kvSetJson(staleKey(chatId), { chatId, messageId: id } satisfies StaleProgress);
+      await kvSetJson(staleKey(chatId, effectiveThreadId), {
+        chatId,
+        messageId: id,
+      } satisfies StaleProgress);
     } catch {
       // уборка — украшение
     }
@@ -276,14 +298,14 @@ export function startTurnProgress(options: TurnProgressOptions): TurnProgress {
 
   const forget = async (): Promise<void> => {
     try {
-      await kvDelete(staleKey(chatId));
+      await kvDelete(staleKey(chatId, effectiveThreadId));
     } catch {
       // уборка — украшение
     }
   };
 
   const begin = async (): Promise<void> => {
-    await sweepStaleProgress(chatId);
+    await sweepStaleProgress(chatId, effectiveThreadId);
     // Медленная история читается до `startTurnTrace` движка: крошка в `kv` ещё
     // принадлежит прошлому ходу этого пользователя.
     slowHistory = await slowTurnHistory(userId);
@@ -292,20 +314,39 @@ export function startTurnProgress(options: TurnProgressOptions): TurnProgress {
 
   const send = async (text: string): Promise<void> => {
     try {
+      // Bot API 9.3/9.5: нативный потоковый черновик гасится сам при финальном sendMessage.
+      await api.sendMessageDraft({
+        chat_id: chatId,
+        ...threadParams,
+        draft_id: draftId,
+        text,
+      });
+      if (closed) return;
+      usingDraft = true;
+      visible = true;
+      shownText = text;
+      shownAt = now();
+      await patchTurnTrace(userId, { indicator: 'shown' });
+      return;
+    } catch {
+      // Сервер или клиент не поддерживает sendMessageDraft — тихий откат на эфемерное → обычное сообщение.
+    }
+    try {
       // Bot API 10.4: эфемерное сообщение видит только адресат и чат не засоряется.
       const sent = await api.sendMessage({
         chat_id: chatId,
+        ...threadParams,
         text,
         ephemeral_message_parameters: { receiver_user_id: userId },
       });
       messageId = messageIdOf(sent);
     } catch {
       try {
-        const sent = await api.sendMessage({ chat_id: chatId, text });
+        const sent = await api.sendMessage({ chat_id: chatId, ...threadParams, text });
         messageId = messageIdOf(sent);
       } catch {
         unavailable = true;
-        // Крошка хода: оба способа отправки отказали — строка не появится.
+        // Крошка хода: все способы отправки отказали — строка не появится.
         await patchTurnTrace(userId, { indicator: 'unavailable' });
         return;
       }
@@ -331,6 +372,21 @@ export function startTurnProgress(options: TurnProgressOptions): TurnProgress {
   };
 
   const update = async (text: string): Promise<void> => {
+    if (usingDraft) {
+      try {
+        await api.sendMessageDraft({
+          chat_id: chatId,
+          ...threadParams,
+          draft_id: draftId,
+          text,
+        });
+        shownText = text;
+        shownAt = now();
+      } catch {
+        await typing();
+      }
+      return;
+    }
     if (messageId === null) return;
     try {
       await api.editMessageText({ chat_id: chatId, message_id: messageId, text });
@@ -414,7 +470,7 @@ export function startTurnProgress(options: TurnProgressOptions): TurnProgress {
   const finish = async (): Promise<void> => {
     if (closed) return;
     closed = true;
-    if (!visible) return;
+    if (!visible || usingDraft) return;
     try {
       await hide();
     } catch {
@@ -429,7 +485,7 @@ export function startTurnProgress(options: TurnProgressOptions): TurnProgress {
       return false;
     }
     closed = true;
-    if (messageId !== null) {
+    if (!usingDraft && messageId !== null) {
       try {
         await safeEdit(chatId, messageId, text);
         return true;
@@ -440,7 +496,10 @@ export function startTurnProgress(options: TurnProgressOptions): TurnProgress {
     }
     try {
       // Клавиатура разделов возвращается явно, как в прежних ответах о сбое.
-      await safeSendMessage(chatId, text, { replyMarkup: getMainKeyboard() });
+      await safeSendMessage(chatId, text, {
+        replyMarkup: getMainKeyboard(),
+        threadId: effectiveThreadId,
+      });
       return true;
     } catch {
       return false;

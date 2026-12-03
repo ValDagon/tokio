@@ -33,6 +33,7 @@ import {
   updateTask,
 } from '../../dal/tasks';
 import { softDeleteTask } from '../../dal/misc';
+import { formatTelegramTime } from '../../markdown';
 import {
   addMinutes,
   formatDate,
@@ -476,12 +477,10 @@ async function setReminder(args: ToolArgs, ctx: ToolContext): Promise<ToolOutcom
     const recDesc = recurrence.value ? `, повтор: ${recurrenceRu(recurrence.value)}` : '';
     // у «каждые 2 нед.» уже есть точка — второй не ставим
     const tail = recDesc.endsWith('.') ? '' : '.';
+    const whenLabel = formatTelegramTime(when, dateInWords(when, ctx.timezone), 'dt');
     return {
       ok: true,
-      content: `⏰ Напоминание установлено! Я пришлю уведомление в Telegram ${dateInWords(
-        when,
-        ctx.timezone,
-      )} по задаче: «${task.title}»${recDesc}${tail}`,
+      content: `⏰ Напоминание установлено! Я пришлю уведомление в Telegram ${whenLabel} по задаче: «${task.title}»${recDesc}${tail}`,
       data: {
         task_id: task.id,
         title: task.title,

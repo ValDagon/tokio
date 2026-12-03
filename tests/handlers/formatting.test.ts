@@ -7,21 +7,25 @@
  * (без сна — в изоляте нет `setTimeout`) и `message is not modified`.
  */
 
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 
+import { api, callsOf, resetApi } from '../mocks/sdk';
 import {
   escapeAmpLtGt,
   findProtectedSpans,
   formatQuotePreview,
+  formatTelegramTime,
   isNumericColumn,
   isNumericOrCurrency,
   markdownToTelegramHtml,
   safeAnswer,
   safeEdit,
   safeSendMessage,
+  signalChatAction,
   splitMessageChunks,
   TARGET_CHUNK_LENGTH,
 } from '../../src/handlers/formatting';
+import { beginReplyTurn, endReplyTurn } from '../../src/lib/reply_turn';
 
 /**
  * Ошибка Bot API для тестовых заглушек: у платформенного `BotApiError` в
@@ -362,5 +366,83 @@ describe('safeEdit', () => {
     };
 
     await expect(safeEdit(1, 5, 'x', { send })).rejects.toThrow('message to edit not found');
+  });
+});
+
+describe('message_thread_id и откат в General', () => {
+  afterEach(() => {
+    endReplyTurn();
+    resetApi();
+  });
+
+  it('наследует currentReplyThreadId(), но уважает явный threadId: null (General)', async () => {
+    const calls: Array<Record<string, unknown>> = [];
+    const send = async (params: Record<string, unknown>): Promise<unknown> => {
+      calls.push(params);
+      return { message_id: calls.length };
+    };
+
+    beginReplyTurn(55);
+    await safeSendMessage(1, 'в ветку', { send });
+    await safeSendMessage(1, 'явно в General', { send, threadId: null });
+    await safeSendMessage(1, 'в явную ветку', { send, threadId: 99 });
+    signalChatAction(1, 'typing');
+    signalChatAction(1, 'typing', null);
+    signalChatAction(1, 'upload_document', 99);
+
+    expect(calls[0]?.message_thread_id).toBe(55);
+    expect(calls[1]).not.toHaveProperty('message_thread_id');
+    expect(calls[2]?.message_thread_id).toBe(99);
+
+    const actions = callsOf('sendChatAction');
+    expect(actions[0]?.params.message_thread_id).toBe(55);
+    expect(actions[1]?.params).not.toHaveProperty('message_thread_id');
+    expect(actions[2]?.params.message_thread_id).toBe(99);
+  });
+
+  it('при 400 message thread not found (и maxRetries: 1) один раз откатывается в General для всех чанков', async () => {
+    const calls: Array<Record<string, unknown>> = [];
+    const send = async (params: Record<string, unknown>): Promise<unknown> => {
+      calls.push(params);
+      if (params.message_thread_id === 77) {
+        throw apiError('sendMessage', 400, 'Bad Request: message thread not found');
+      }
+      return { message_id: calls.length };
+    };
+
+    const twoChunks = `${'а'.repeat(3000)}\n\n${'б'.repeat(3000)}`;
+    await safeSendMessage(1, twoChunks, { send, threadId: 77, maxRetries: 1 });
+
+    expect(calls).toHaveLength(3);
+    expect(calls[0]?.message_thread_id).toBe(77);
+    expect(calls[1]).not.toHaveProperty('message_thread_id');
+    expect(calls[2]).not.toHaveProperty('message_thread_id');
+    expect(api.calls).toHaveLength(0);
+  });
+});
+
+describe('formatTelegramTime и защита <tg-time>', () => {
+  it('форматирует Date, ISO-строку, unix-секунды/мс и экранирует fallback; невалидную дату отдаёт текстом', () => {
+    expect(formatTelegramTime(new Date('2026-03-16T08:00:00Z'), '16.03.2026 <09:00>', 'dt')).toBe(
+      '<tg-time unix="1773648000" format="dt">16.03.2026 &lt;09:00&gt;</tg-time>',
+    );
+    expect(formatTelegramTime(1773648000, '16.03', 'd')).toBe(
+      '<tg-time unix="1773648000" format="d">16.03</tg-time>',
+    );
+    expect(formatTelegramTime('bad-date', 'a & b')).toBe('a &amp; b');
+  });
+
+  it('markdownToTelegramHtml сохраняет <tg-time> внутри курсива и жирного, а splitMessageChunks не режет тег', () => {
+    const tag = formatTelegramTime('2026-03-16T08:00:00Z', '16.03.2026 в 09:00', 'dt');
+    const html = markdownToTelegramHtml(`_Срок: ${tag}_ и **${tag}**`);
+    expect(html).toBe(`<i>Срок: ${tag}</i> и <b>${tag}</b>`);
+
+    const spans = findProtectedSpans(html);
+    expect(spans).toHaveLength(2);
+    expect(html.slice(spans[0]![0], spans[0]![1])).toBe(tag);
+
+    const text = `${'п'.repeat(70)} ${tag}`;
+    const chunks = splitMessageChunks(text, 100);
+    expect(chunks.filter((chunk) => chunk.includes('<tg-time'))).toEqual([tag]);
   });
 });

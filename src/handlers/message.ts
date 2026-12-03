@@ -52,6 +52,11 @@ export interface TelegramUser {
 
 export interface Message {
   message_id?: number;
+  message_thread_id?: number;
+  is_topic_message?: boolean;
+  forum_topic_created?: { name?: string };
+  forum_topic_closed?: Record<string, never>;
+  forum_topic_reopened?: Record<string, never>;
   chat: Chat;
   from?: TelegramUser;
   date?: number;
@@ -158,13 +163,33 @@ async function reviewSkillsQuietly(userId: number | undefined): Promise<void> {
  * причина уходит в журнал. `finally` закрывает ход даже тогда, когда упал сам
  * обработчик отказа.
  */
+function validThreadId(value: unknown): number | null {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : null;
+}
+
+function extractThreadId(
+  message: Message | CallbackQuery | null | undefined,
+  ctx: HandlerContext,
+): number | null {
+  const ctxCallback = callbackOf(ctx);
+  if (ctxCallback) return validThreadId(ctxCallback.message?.message_thread_id);
+  if (
+    message &&
+    typeof (message as CallbackQuery).id === 'string' &&
+    (message as Message).chat === undefined
+  ) {
+    return validThreadId((message as CallbackQuery).message?.message_thread_id);
+  }
+  return validThreadId((message as Message | null | undefined)?.message_thread_id);
+}
+
 export default async function handleUpdate(
   message: Message | CallbackQuery | null | undefined,
   ctx: HandlerContext = {},
 ): Promise<void> {
   // Ход открывается на весь апдейт: заглушки сбоя модели внутри него
   // откладываются до конца (lib/reply_turn.ts).
-  beginReplyTurn();
+  beginReplyTurn(extractThreadId(message, ctx));
   try {
     await handleUpdateBody(message, ctx);
   } catch (error) {
@@ -253,6 +278,7 @@ const UNHANDLED_SAVE_PREFIX = 'unhandled_save:v1';
 interface UnhandledIncoming {
   userId: number | null;
   chatId: number | null;
+  threadId: number | null;
   media: FailureMediaKind;
   text: string | null;
   fileId: string | null;
@@ -293,6 +319,7 @@ function unhandledIncoming(
   return {
     userId: typeof fromId === 'number' && Number.isFinite(fromId) ? fromId : null,
     chatId: typeof chatId === 'number' && Number.isFinite(chatId) ? chatId : null,
+    threadId: validThreadId(source?.message_thread_id),
     media,
     text: source?.text ?? source?.caption ?? null,
     fileId,
@@ -343,6 +370,7 @@ async function emergencySaveIncoming(incoming: UnhandledIncoming, reason: string
         reason: reason.slice(0, 200),
         file_id: incoming.fileId,
         source_message_id: messageId,
+        ...(incoming.threadId !== null ? { message_thread_id: incoming.threadId } : {}),
         at: nowIso(),
       },
     });
@@ -363,7 +391,10 @@ async function answerUnhandled(incoming: UnhandledIncoming): Promise<void> {
       return;
     }
     if (incoming.chatId !== null) {
-      await safeAnswer(incoming.chatId, UNHANDLED_UPDATE_TEXT, { replyMarkup: getMainKeyboard() });
+      await safeAnswer(incoming.chatId, UNHANDLED_UPDATE_TEXT, {
+        replyMarkup: getMainKeyboard(),
+        threadId: incoming.threadId,
+      });
     }
   } catch {
     // если и ответ не дошёл, апдейт всё равно не уходит в платформенный 500

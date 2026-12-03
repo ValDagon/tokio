@@ -23,7 +23,36 @@ export const TARGET_CHUNK_LENGTH = 3800;
  * Группа 1 — `<pre|code|tg-spoiler>…</…>`; группа 2 — `<blockquote[ expandable]>…</blockquote>`.
  */
 export const PROTECTED_SPLIT_TAGS_PATTERN =
-  /<(pre|code|tg-spoiler)>([\s\S]*?)<\/\1>|<blockquote(?:\s+expandable)?>([\s\S]*?)<\/blockquote>/gi;
+  /<(pre|code|tg-spoiler)>([\s\S]*?)<\/\1>|<blockquote(?:\s+expandable)?>([\s\S]*?)<\/blockquote>|<tg-time\s+unix="\d+"(?:\s+format="[a-zA-Z]+")?>([\s\S]*?)<\/tg-time>/gi;
+
+export const TG_TIME_RE =
+  /<tg-time\s+unix="\d+"(?:\s+format="[a-zA-Z]+")?>[\s\S]*?<\/tg-time>/gi;
+
+/**
+ * Форматирует дату/время в нативный Telegram `<tg-time>` (Bot API 9.5).
+ * Числовой вход < 1e11 трактуется как Unix-секунды, иначе — миллисекунды.
+ * При невалидной дате возвращает экранированный fallback без тега.
+ */
+export function formatTelegramTime(
+  input: Date | string | number,
+  fallbackText: string,
+  format?: string,
+): string {
+  let ms: number;
+  if (input instanceof Date) {
+    ms = input.getTime();
+  } else if (typeof input === 'number') {
+    if (!Number.isFinite(input)) return escapeAmpLtGt(fallbackText);
+    ms = Math.abs(input) >= 1e11 ? input : input * 1000;
+  } else {
+    ms = Date.parse(input);
+  }
+  if (!Number.isFinite(ms)) return escapeAmpLtGt(fallbackText);
+  const sec = Math.floor(ms / 1000);
+  if (!Number.isFinite(sec) || sec < 0) return escapeAmpLtGt(fallbackText);
+  const safeFormat = format && /^[a-zA-Z]{1,6}$/.test(format) ? ` format="${format}"` : '';
+  return `<tg-time unix="${sec}"${safeFormat}>${escapeAmpLtGt(fallbackText)}</tg-time>`;
+}
 
 // ---------------------------------------------------------------------------
 // Базовые помощники
@@ -343,6 +372,14 @@ export function markdownToTelegramHtml(text: string): string {
     return `<blockquote expandable>${converted.join('\n')}</blockquote>`;
   });
 
+  // 5b. Нативные теги времени <tg-time unix="..." format="...">...</tg-time> — в плейсхолдеры.
+  const tgTimes: string[] = [];
+  out = out.replace(TG_TIME_RE, (match) => {
+    const index = tgTimes.length;
+    tgTimes.push(match);
+    return `@@@TGTIME${index}@@@`;
+  });
+
   // 6. Уже валидные Telegram-теги (включая только что созданные) — в плейсхолдеры.
   const telegramTags: string[] = [];
   out = out.replace(TELEGRAM_TAG_RE, (match) => {
@@ -391,9 +428,12 @@ export function markdownToTelegramHtml(text: string): string {
     '<i>$1</i>',
   );
 
-  // 18. Возвращаем теги, инлайн-код и код-блоки.
+  // 18. Возвращаем теги, <tg-time>, инлайн-код и код-блоки.
   telegramTags.forEach((tag, index) => {
     out = out.split(`@@@TGTAG${index}@@@`).join(tag);
+  });
+  tgTimes.forEach((snippet, index) => {
+    out = out.split(`@@@TGTIME${index}@@@`).join(snippet);
   });
   inlineCodes.forEach((snippet, index) => {
     out = out.split(`@@@INLINECODE${index}@@@`).join(snippet);

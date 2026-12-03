@@ -90,11 +90,13 @@ describe('buildMorningDigest: фокус дня', () => {
     expect(text).toContain(
       '_⚠️ Отложенных дел в бэклоге: ||1 шт.|| (разберём, когда будет ресурс)_',
     );
-    // Интеграция с рендерером: внешние `_` не протекают вокруг `<tg-spoiler>`.
+    // Интеграция с рендерером: внешние `_` не протекают вокруг `<tg-spoiler>`, а `<tg-time>` не экранируется.
     const html = markdownToTelegramHtml(text);
     expect(html).toContain(
       '<i>⚠️ Отложенных дел в бэклоге: <tg-spoiler>1 шт.</tg-spoiler> (разберём, когда будет ресурс)</i>',
     );
+    expect(html).toContain('<tg-time unix=');
+    expect(html).not.toContain('&lt;tg-time');
     expect(html).not.toContain('_⚠️');
     // Просроченная задача в фокус не попадает.
     expect(text).not.toContain('• Отчёт');
@@ -165,7 +167,9 @@ describe('buildMorningDigest: финансы', () => {
     expect(text).toContain(
       '• 🔒 **Уже распределено** (кредиты, аренда, подписки): 400 € — это не бюджет',
     );
-    expect(text).toContain('• 💳 **Ближайший платёж:** Rent — 400 EUR (10-е число)');
+    expect(text).toContain(
+      '• 💳 **Ближайший платёж:** Rent — 400 EUR (<tg-time unix="1794312000" format="d">10-е число</tg-time>)',
+    );
   });
 
   it('предупреждает, когда денег под платежи горизонта не хватает', async () => {
@@ -333,8 +337,12 @@ describe('проверка списаний: сообщение и кнопки'
     const keyboard = buildLiabilityReviewKeyboard(items);
 
     expect(text).toContain('Проверка списаний');
-    expect(text).toContain('1. <b>Кредит</b> — €350,00 · 05.11.2026');
-    expect(text).toContain('2. <b>Аренда</b> — €450,00 · 03.11.2026');
+    expect(text).toContain(
+      '1. <b>Кредит</b> — €350,00 · <tg-time unix="1793880000" format="d">05.11.2026</tg-time>',
+    );
+    expect(text).toContain(
+      '2. <b>Аренда</b> — €450,00 · <tg-time unix="1793707200" format="d">03.11.2026</tg-time>',
+    );
     expect(keyboard.inline_keyboard).toHaveLength(2);
     expect(keyboard.inline_keyboard[0].map((button) => button.callback_data)).toEqual([
       `lrev:${loan.id}:2026-11:p`,

@@ -67,7 +67,7 @@ import {
   liabilityReviewDueDate,
   type LiabilityReviewItem,
 } from './digest.js';
-import { markdownToTelegramHtml, splitMessageChunks } from './markdown.js';
+import { formatTelegramTime, markdownToTelegramHtml, splitMessageChunks } from './markdown.js';
 import { isInQuietHours, loadUserPrefs, type UserPrefs } from './prefs.js';
 import {
   addDays,
@@ -109,7 +109,7 @@ export function buildReminderText(task: TaskRow, timeZone: string): string {
   if (task.dueAt) {
     const due = new Date(task.dueAt);
     if (!Number.isNaN(due.getTime())) {
-      lines.push(`<i>Срок: ${formatDateTime(due, timeZone)}</i>`);
+      lines.push(`<i>Срок: ${formatTelegramTime(due, formatDateTime(due, timeZone), 'dt')}</i>`);
     }
   }
   return lines.join('\n');
@@ -313,6 +313,11 @@ export function buildLiabilityWarningText(
   liability: LiabilityRow,
   payment: UpcomingPayment,
 ): string {
+  const dueTag = formatTelegramTime(
+    `${payment.dueKey}T12:00:00Z`,
+    formatDayKey(payment.dueKey),
+    'd',
+  );
   return [
     '🏦 <b>Скоро списание</b>',
     '',
@@ -320,7 +325,7 @@ export function buildLiabilityWarningText(
       liability.monthlyPaymentCents,
       liability.currency,
     )}`,
-    `<i>${formatDayKey(payment.dueKey)} — ${relativeDays(payment.days)}</i>`,
+    `<i>${dueTag} — ${relativeDays(payment.days)}</i>`,
   ].join('\n');
 }
 

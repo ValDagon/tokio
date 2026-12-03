@@ -47,6 +47,7 @@ import { ensureUser } from '../../src/lib/dal/users';
 import { LLM_ERROR_TEXT } from '../../src/lib/agent/engine';
 import {
   beginReplyTurn,
+  currentReplyThreadId,
   deferReplyNotice,
   endReplyTurn,
   noteReply,
@@ -110,6 +111,23 @@ describe('lib/reply_turn: семантика хода', () => {
     beginReplyTurn();
     deferReplyNotice(CHAT, LLM_ERROR_TEXT);
     expect(endReplyTurn()).toEqual([{ chatId: CHAT, text: LLM_ERROR_TEXT }]);
+  });
+
+  it('хранит и изолирует activeThreadId в рамках хода и пробрасывает в flushReplyNotices', async () => {
+    expect(currentReplyThreadId()).toBeNull();
+    beginReplyTurn(42);
+    expect(currentReplyThreadId()).toBe(42);
+    expect(deferReplyNotice(CHAT, LLM_ERROR_TEXT)).toBe(true);
+    expect(endReplyTurn()).toEqual([{ chatId: CHAT, text: LLM_ERROR_TEXT, threadId: 42 }]);
+    expect(currentReplyThreadId()).toBeNull();
+
+    await handleUpdate({
+      ...msg('что там по деньгам?'),
+      message_thread_id: 77,
+    });
+    const sent = callsOf('sendMessage');
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.params.message_thread_id).toBe(77);
   });
 });
 

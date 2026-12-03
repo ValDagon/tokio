@@ -159,4 +159,21 @@ describe('handleUpdate: необработанное исключение', () =
     // Журнал и заметка записаться не смогли, но ответ ушёл.
     expect(sentTexts()).toEqual([UNHANDLED_UPDATE_TEXT]);
   });
+
+  it('сохраняет message_thread_id в аварийной заметке и отвечает в ту же ветку', async () => {
+    setTextIngestHandler(async () => {
+      throw new Error('topic ingest exploded');
+    });
+
+    await expect(handleUpdate(message({ message_thread_id: 77, is_topic_message: true }))).resolves.toBeUndefined();
+
+    const notes = await listNotes(USER, { column: 'raw' });
+    expect(notes).toHaveLength(1);
+    expect((notes[0]?.metadata as Record<string, unknown>).message_thread_id).toBe(77);
+
+    const sent = callsOf('sendMessage');
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.params.text).toBe(UNHANDLED_UPDATE_TEXT);
+    expect(sent[0]?.params.message_thread_id).toBe(77);
+  });
 });

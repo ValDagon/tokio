@@ -87,6 +87,7 @@ function scriptTurn(events: readonly StageEvent[], result: Record<string, unknow
   );
 }
 
+const draftCalls = () => callsOf('sendMessageDraft');
 const ephemeralSends = () =>
   callsOf('sendMessage').filter((call) => call.params.ephemeral_message_parameters !== undefined);
 const plainSends = () =>
@@ -94,6 +95,13 @@ const plainSends = () =>
 const sentTexts = (): string[] => plainSends().map((call) => String(call.params.text ?? ''));
 const typingCalls = () => callsOf('sendChatAction');
 const methods = (): string[] => apiCalls.map((call) => call.method);
+
+/** Сервер или клиент не поддерживает sendMessageDraft: проверяем фолбэк-каскад. */
+function rejectDraft(): void {
+  (api as Record<string, unknown>).sendMessageDraft = async () => {
+    throw new BotApiError('sendMessageDraft', 400, 'Bad Request: method is not available');
+  };
+}
 
 /** Сервер не знает эфемерных параметров для обычного чата. */
 function rejectEphemeralParameter(): void {
@@ -125,14 +133,19 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  delete (api as Record<string, unknown>).sendMessageDraft;
   delete (api as Record<string, unknown>).sendMessage;
   delete (api as Record<string, unknown>).editMessageText;
   delete (api as Record<string, unknown>).deleteMessage;
+  endReplyTurn();
   vi.restoreAllMocks();
   resetConfigCache();
 });
 
 describe('живая индикация хода агента', () => {
+  beforeEach(() => {
+    rejectDraft();
+  });
   it('долгий ход показывает индикатор, обновляет его и гасит в конце', async () => {
     scriptTurn(
       [
@@ -669,5 +682,103 @@ describe('живая индикация хода агента', () => {
     expect(typingCalls()).toHaveLength(2);
     expect(callsOf('editMessageText')).toHaveLength(0);
     expect(callsOf('deleteMessage')).toHaveLength(1);
+  });
+});
+
+describe('живая индикация хода агента: sendMessageDraft и топики', () => {
+  it('sendMessageDraft — основной путь: один draft_id, проброс threadId, finish не зовёт deleteMessage', async () => {
+    beginReplyTurn(88);
+    const progress = startTurnProgress({ chatId: CHAT, userId: USER, now: () => clock.now });
+    await progress.begin();
+
+    expect(typingCalls()[0]?.params).toMatchObject({
+      chat_id: CHAT,
+      action: 'typing',
+      message_thread_id: 88,
+    });
+
+    clock.now = STARTED_AT + 9_000;
+    await progress.onProgress({ stage: 'tool', step: 0, tool: 'add_expense' });
+    clock.now = STARTED_AT + 11_000;
+    await progress.onProgress({ stage: 'model', step: 1 });
+    await progress.finish();
+
+    expect(draftCalls()).toHaveLength(2);
+    const firstDraftId = draftCalls()[0]?.params.draft_id;
+    expect(typeof firstDraftId).toBe('number');
+    expect(draftCalls()[0]?.params).toMatchObject({
+      chat_id: CHAT,
+      message_thread_id: 88,
+      draft_id: firstDraftId,
+      text: '⏳ Считаю расходы…',
+    });
+    expect(draftCalls()[1]?.params).toMatchObject({
+      chat_id: CHAT,
+      message_thread_id: 88,
+      draft_id: firstDraftId,
+      text: '⏳ Думаю…',
+    });
+    expect(ephemeralSends()).toHaveLength(0);
+    expect(callsOf('editMessageText')).toHaveLength(0);
+    expect(callsOf('deleteMessage')).toHaveLength(0);
+    expect(await kvGet(`turn_progress:${CHAT}:t88`)).toBeNull();
+    expect((await readTurnTrace(USER)).trace?.indicator).toBe('shown');
+  });
+
+  it('fail() в режиме sendMessageDraft шлёт честный текст в ту же ветку', async () => {
+    const progress = startTurnProgress({
+      chatId: CHAT,
+      userId: USER,
+      threadId: 91,
+      now: () => clock.now,
+    });
+    await progress.begin();
+    clock.now = STARTED_AT + 9_000;
+    await progress.onProgress({ stage: 'tool', step: 0, tool: 'add_task' });
+
+    const handled = await progress.fail('Модель сейчас недоступна.');
+
+    expect(handled).toBe(true);
+    expect(callsOf('editMessageText')).toHaveLength(0);
+    expect(plainSends()).toHaveLength(1);
+    expect(plainSends()[0]?.params).toMatchObject({
+      chat_id: CHAT,
+      message_thread_id: 91,
+      text: 'Модель сейчас недоступна.',
+    });
+  });
+
+  it('отказ sendMessageDraft откатывается на эфемерное сообщение с threadId и изолированным staleKey', async () => {
+    rejectDraft();
+    await kvSetJson(`turn_progress:${CHAT}`, { chatId: CHAT, messageId: 500 });
+    await kvSetJson(`turn_progress:${CHAT}:t77`, { chatId: CHAT, messageId: 777 });
+
+    const progress = startTurnProgress({
+      chatId: CHAT,
+      userId: USER,
+      threadId: 77,
+      now: () => clock.now,
+    });
+    await progress.begin();
+
+    // Погашена только запись ветки 77; General не тронут.
+    expect(callsOf('deleteMessage')).toHaveLength(1);
+    expect(callsOf('deleteMessage')[0]?.params).toMatchObject({ chat_id: CHAT, message_id: 777 });
+    expect(await kvGet(`turn_progress:${CHAT}:t77`)).toBeNull();
+    expect(await kvGet(`turn_progress:${CHAT}`)).not.toBeNull();
+
+    clock.now = STARTED_AT + 9_000;
+    await progress.onProgress({ stage: 'tool', step: 0, tool: 'add_expense' });
+
+    expect(ephemeralSends()).toHaveLength(1);
+    expect(ephemeralSends()[0]?.params).toMatchObject({
+      chat_id: CHAT,
+      message_thread_id: 77,
+      text: '⏳ Считаю расходы…',
+    });
+    expect(await kvGet(`turn_progress:${CHAT}:t77`)).not.toBeNull();
+
+    await progress.finish();
+    expect(await kvGet(`turn_progress:${CHAT}:t77`)).toBeNull();
   });
 });

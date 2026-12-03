@@ -17,21 +17,35 @@
  * в `handlers/router.ts`: пользователь должен знать, что модель не ответила.
  */
 
-/** Отложенная заглушка: чат и текст, ждущие конца хода. */
+/** Отложенная заглушка: чат, текст и (при наличии) ветка, ждущие конца хода. */
 export interface DeferredReplyNotice {
   chatId: number;
   text: string;
+  threadId?: number | null;
 }
 
 let turnOpen = false;
+let activeThreadId: number | null = null;
 let repliesInTurn = 0;
 let notices: DeferredReplyNotice[] = [];
 
-/** Открывает ход: счётчик ответов и очередь заглушек обнуляются. */
-export function beginReplyTurn(): void {
+function normalizeThreadId(threadId: number | null | undefined): number | null {
+  return typeof threadId === 'number' && Number.isInteger(threadId) && threadId > 0
+    ? threadId
+    : null;
+}
+
+/** Открывает ход: счётчик ответов, ветка и очередь заглушек обновляются. */
+export function beginReplyTurn(threadId?: number | null): void {
   turnOpen = true;
+  activeThreadId = normalizeThreadId(threadId);
   repliesInTurn = 0;
   notices = [];
+}
+
+/** Текущий `message_thread_id` открытого хода (или `null` для General / вне хода). */
+export function currentReplyThreadId(): number | null {
+  return turnOpen ? activeThreadId : null;
 }
 
 /** Открыт ли ход. Вне `handleUpdate` (юнит-тест, эндпоинт) — нет. */
@@ -55,10 +69,20 @@ export function noteReply(count = 1): void {
  * @returns `true` — заглушка отложена; `false` — ход не открыт, отправляйте
  * её сами немедленно (прежнее поведение).
  */
-export function deferReplyNotice(chatId: number, text: string): boolean {
+export function deferReplyNotice(
+  chatId: number,
+  text: string,
+  threadId?: number | null,
+): boolean {
   if (!turnOpen) return false;
   if (!text.trim()) return false;
-  notices.push({ chatId, text });
+  const effectiveThreadId =
+    threadId === undefined ? activeThreadId : normalizeThreadId(threadId);
+  notices.push(
+    effectiveThreadId !== null
+      ? { chatId, text, threadId: effectiveThreadId }
+      : { chatId, text },
+  );
   return true;
 }
 
@@ -69,6 +93,7 @@ export function deferReplyNotice(chatId: number, text: string): boolean {
 export function endReplyTurn(): DeferredReplyNotice[] {
   const pending = turnOpen && repliesInTurn === 0 ? notices : [];
   turnOpen = false;
+  activeThreadId = null;
   repliesInTurn = 0;
   notices = [];
   return pending;

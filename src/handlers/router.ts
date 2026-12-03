@@ -420,7 +420,10 @@ export function resetRouterSeams(): void {
  */
 export async function flushReplyNotices(): Promise<void> {
   for (const notice of endReplyTurn()) {
-    await safeAnswer(notice.chatId, notice.text, { replyMarkup: getMainKeyboard() });
+    await safeAnswer(notice.chatId, notice.text, {
+      replyMarkup: getMainKeyboard(),
+      threadId: notice.threadId ?? null,
+    });
   }
 }
 

@@ -1188,9 +1188,15 @@ function fakeResult(method: string, params: Record<string, unknown>): unknown {
     case 'answerCallbackQuery':
       return true;
     case 'sendChatAction':
-      return true;
     case 'deleteMessage':
+    case 'sendMessageDraft':
+    case 'editForumTopic':
+    case 'closeForumTopic':
+    case 'reopenForumTopic':
+    case 'deleteForumTopic':
       return true;
+    case 'createForumTopic':
+      return { message_thread_id: calls.length + 100, name: params.name ?? 'Topic' };
     case 'getFileContent':
       return new Uint8Array();
     default:

@@ -19,7 +19,7 @@
 import { api as sdkApi, BotApiError } from 'sdk';
 
 import { markdownToTelegramHtml, splitMessageChunks } from '../lib/markdown.js';
-import { noteReply } from '../lib/reply_turn.js';
+import { currentReplyThreadId, noteReply } from '../lib/reply_turn.js';
 import type { ReplyMarkup } from './keyboards';
 
 // Ре-экспорт перенесённых чистых помощников: `router.ts`, `ingest.ts` и тесты
@@ -29,6 +29,7 @@ export {
   TARGET_CHUNK_LENGTH,
   PROTECTED_SPLIT_TAGS_PATTERN,
   escapeAmpLtGt,
+  formatTelegramTime,
   formatQuotePreview,
   isNumericOrCurrency,
   isNumericColumn,
@@ -57,12 +58,30 @@ export {
  * на содержимое ответа, поэтому любой его исход (успех, отказ, синхронный
  * бросок SDK) ход не меняет: ошибки гасим здесь же.
  */
+function normalizeThreadId(threadId: number | null | undefined): number | null {
+  return typeof threadId === 'number' && Number.isInteger(threadId) && threadId > 0
+    ? threadId
+    : null;
+}
+
+function resolveThreadId(threadId: number | null | undefined): number | null {
+  if (threadId === null) return null;
+  if (threadId === undefined) return currentReplyThreadId();
+  return normalizeThreadId(threadId);
+}
+
 export function signalChatAction(
   chatId: number,
   action: 'typing' | 'upload_document',
+  threadId?: number | null,
 ): void {
   try {
-    const sent: Promise<unknown> = sdkApi.sendChatAction({ chat_id: chatId, action });
+    const effectiveThreadId = resolveThreadId(threadId);
+    const sent: Promise<unknown> = sdkApi.sendChatAction({
+      chat_id: chatId,
+      action,
+      ...(effectiveThreadId !== null ? { message_thread_id: effectiveThreadId } : {}),
+    });
     void Promise.resolve(sent).catch(() => {
       // «печатает…» — украшение: сбой не должен ломать ход
     });
@@ -87,6 +106,8 @@ export interface SafeSendOptions {
   params?: Record<string, unknown>;
   /** Оставить reply-клавиатуру видимой: только `/start` и `/menu`. */
   keepReplyKeyboard?: boolean;
+  /** Ветка топика (`undefined` — наследовать текущий ход, `null` — явно General). */
+  threadId?: number | null;
 }
 
 const defaultSend: SendFn = (params) => sdkApi.sendMessage(params) as Promise<unknown>;
@@ -122,6 +143,17 @@ function isEntityParseFailure(error: BotApiErrorLike): boolean {
     description.includes('unsupported start tag') ||
     description.includes('unclosed') ||
     description.includes('entity')
+  );
+}
+
+/** Ветка удалена/закрыта (400): один fail-safe откат в General без `message_thread_id`. */
+function isThreadNotFoundError(error: BotApiErrorLike): boolean {
+  if (error.code !== 400) return false;
+  const description = error.description.toLowerCase();
+  return (
+    description.includes('message thread not found') ||
+    description.includes('topic_closed') ||
+    description.includes('forum topic')
   );
 }
 
@@ -178,6 +210,17 @@ export async function safeSendMessage(
   const maxRetries = options.maxRetries ?? 3;
   const send = options.send ?? defaultSend;
   const baseParams = options.params ?? {};
+  const { message_thread_id: rawParamThreadId, ...baseParamsClean } = baseParams;
+  let activeThreadId: number | null =
+    options.threadId === null
+      ? null
+      : options.threadId !== undefined
+        ? normalizeThreadId(options.threadId)
+        : typeof rawParamThreadId === 'number'
+          ? normalizeThreadId(rawParamThreadId)
+          : currentReplyThreadId();
+  const withThread = (payload: Record<string, unknown>): Record<string, unknown> =>
+    activeThreadId !== null ? { ...payload, message_thread_id: activeThreadId } : payload;
   const policy: ReplyMarkupPolicy = { keepReplyKeyboard: options.keepReplyKeyboard === true };
 
   let lastMessage: unknown | null = null;
@@ -186,12 +229,13 @@ export async function safeSendMessage(
     const chunk = chunks[index] as string;
     const chunkMarkup = index === chunks.length - 1 ? options.replyMarkup : null;
     let sent = false;
+    let retriedGeneral = false;
 
     for (let attempt = 0; attempt < maxRetries; attempt += 1) {
       try {
         lastMessage = await send(
           withMarkup(
-            { chat_id: chatId, text: chunk, parse_mode: 'HTML', ...baseParams },
+            withThread({ chat_id: chatId, text: chunk, parse_mode: 'HTML', ...baseParamsClean }),
             chunkMarkup,
             policy,
           ),
@@ -201,13 +245,25 @@ export async function safeSendMessage(
       } catch (error) {
         const apiError = asBotApiError(error);
         if (apiError && isRetryAfter(apiError)) continue; // сна нет: сразу следующая попытка
+        if (
+          apiError &&
+          isThreadNotFoundError(apiError) &&
+          activeThreadId !== null &&
+          !retriedGeneral
+        ) {
+          activeThreadId = null;
+          retriedGeneral = true;
+          attempt -= 1;
+          continue;
+        }
         if (apiError && isEntityParseFailure(apiError)) {
           const fallbackText = index < rawChunks.length ? (rawChunks[index] as string) : chunk;
+          let plainRetriedGeneral = false;
           for (let plainAttempt = 0; plainAttempt < maxRetries; plainAttempt += 1) {
             try {
               lastMessage = await send(
                 withMarkup(
-                  { chat_id: chatId, text: fallbackText, ...baseParams },
+                  withThread({ chat_id: chatId, text: fallbackText, ...baseParamsClean }),
                   chunkMarkup,
                   policy,
                 ),
@@ -217,6 +273,17 @@ export async function safeSendMessage(
             } catch (plainError) {
               const plainApiError = asBotApiError(plainError);
               if (plainApiError && isRetryAfter(plainApiError)) continue;
+              if (
+                plainApiError &&
+                isThreadNotFoundError(plainApiError) &&
+                activeThreadId !== null &&
+                !plainRetriedGeneral
+              ) {
+                activeThreadId = null;
+                plainRetriedGeneral = true;
+                plainAttempt -= 1;
+                continue;
+              }
               break;
             }
           }
