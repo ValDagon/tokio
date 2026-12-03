@@ -3,6 +3,8 @@ name: deploy
 on:
   push:
     branches: [main]
+  schedule:
+    - cron: '0 6 * * *'
   workflow_dispatch:
 
 concurrency:
@@ -11,6 +13,7 @@ concurrency:
 
 jobs:
   deploy:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     env:
       OVERLAY_DIR: ${{ github.workspace }}/public-overlay
@@ -85,7 +88,7 @@ jobs:
   verify:
     name: Verify deploy (secrets snapshot + live smoke)
     needs: deploy
-    if: needs.deploy.result == 'success'
+    if: "!cancelled() && (needs.deploy.result == 'success' || (github.event_name == 'schedule' && needs.deploy.result == 'skipped'))"
     runs-on: ubuntu-latest
     env:
       # Optional override. Without it the address is derived from the deploy token
@@ -123,4 +126,23 @@ jobs:
 
       - name: Verify deployed secrets module and live host
         if: env.SNAPSHOT_AVAILABLE != '0'
-        run: node scripts/verify-deploy.mjs --url "$APP_URL" --snapshot .tgcloud/remote/lib/secrets.js
+        run: node scripts/verify-deploy.mjs --url "$APP_URL" --snapshot .tgcloud/remote/lib/secrets.js --state .tgcloud/state.json --summary-file "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify webhook sync
+        if: env.SNAPSHOT_AVAILABLE != '0'
+        env:
+          TGCLOUD_TOKEN: ${{ secrets.TGCLOUD_TOKEN || secrets.CLOUD_TOKEN }}
+        run: |
+          STATUS_OUT="$(npx tgcloud status 2>&1)"
+          printf '%s\n' "$STATUS_OUT" | grep -E '^(Linked to|Local revision:|Webhook:)' || true
+          if printf '%s\n' "$STATUS_OUT" | grep -q 'Webhook: in sync'; then
+            if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+              echo "- Webhook: \`in sync\`" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          else
+            if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+              echo "- Webhook: \`OUT OF SYNC\`" >> "$GITHUB_STEP_SUMMARY"
+            fi
+            echo "::error::Webhook is not in sync — run npx tgcloud webhook sync"
+            exit 1
+          fi

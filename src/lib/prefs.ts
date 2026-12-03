@@ -15,7 +15,12 @@ import { kvDelete, kvGet, kvGetJson, kvSet, kvSetJson } from './dal/misc.js';
 import { ensureUser, getUser, updateUser } from './dal/users.js';
 import { normalizeLocale } from './i18n.js';
 import { listRuleLines, saveDirectives, splitDirectives } from './learning.js';
-import type { OverlayAccountTheme, OverlayManifest } from './overlay.js';
+import {
+  getBuiltinPersonaIds,
+  getDefaultPersonaStyle,
+  type OverlayAccountTheme,
+  type OverlayManifest,
+} from './overlay.js';
 import { parseProviderId, type ProviderId } from './provider/index.js';
 import type { LocaleCode } from './types.js';
 import { nowIso, parseTimeOfDay, truncate, zonedParts } from './utils.js';
@@ -98,13 +103,6 @@ export const MAX_ACTIVE_AI_ROUTINES = 3;
 export const DEFAULT_ROUTINE_WINDOW_MINUTES = 180;
 export const MIN_ROUTINE_WINDOW_MINUTES = 15;
 export const MAX_ROUTINE_WINDOW_MINUTES = 720;
-
-export const BUILTIN_PERSONA_IDS: readonly string[] = [
-  'mentor',
-  'strategist',
-  'calm_partner',
-  'concise',
-];
 
 export type ResetSection =
   | 'all'
@@ -442,7 +440,7 @@ function normalizeCustomPersonas(raw: unknown): Record<string, CustomPersona> | 
   for (const [rawKey, item] of Object.entries(raw)) {
     if (!isRecord(item)) continue;
     const id = normalizeConfigSlug(typeof item.id === 'string' ? item.id : rawKey);
-    if (!id || BUILTIN_PERSONA_IDS.includes(id)) continue;
+    if (!id) continue;
     const name = typeof item.name === 'string' ? truncate(item.name.trim(), 80) : '';
     const instructions =
       typeof item.instructions === 'string' ? truncate(item.instructions.trim(), 2000) : '';
@@ -450,7 +448,7 @@ function normalizeCustomPersonas(raw: unknown): Record<string, CustomPersona> | 
     const description =
       typeof item.description === 'string' && item.description.trim()
         ? truncate(item.description.trim(), 240)
-        : name;
+        : '';
     const updatedAt =
       typeof item.updatedAt === 'string' && item.updatedAt.trim() ? item.updatedAt.trim() : nowIso();
     out[id] = { id, name, description, instructions, updatedAt };
@@ -1386,7 +1384,8 @@ export async function resetSettingsSection(
   let nextProvider = stateBefore.profile.modelProvider;
   let nextStyle = stateBefore.directives.style;
 
-  const customPersonas = nextPrefs.brain?.customPersonas ?? {};
+  const builtinIds = getBuiltinPersonaIds();
+  const defaultStyle = getDefaultPersonaStyle();
 
   if (section === 'all') {
     delete nextPrefs.assistantName;
@@ -1398,8 +1397,8 @@ export async function resetSettingsSection(
     delete nextPrefs.diary;
     delete nextPrefs.miniapp;
     nextProvider = null;
-    if (nextStyle && Object.hasOwn(customPersonas, nextStyle)) {
-      nextStyle = 'mentor';
+    if (nextStyle && !builtinIds.includes(nextStyle)) {
+      nextStyle = defaultStyle;
     }
   } else if (section === 'ai') {
     delete nextPrefs.ai;
@@ -1407,8 +1406,8 @@ export async function resetSettingsSection(
   } else if (section === 'brain') {
     delete nextPrefs.assistantName;
     delete nextPrefs.brain;
-    if (nextStyle && Object.hasOwn(customPersonas, nextStyle)) {
-      nextStyle = 'mentor';
+    if (nextStyle && !builtinIds.includes(nextStyle)) {
+      nextStyle = defaultStyle;
     }
   } else if (section === 'routines') {
     if (nextPrefs.proactive) {
@@ -1569,7 +1568,8 @@ export function formatSettingsDiff(
   push('Лимит шагов', before.prefs.ai?.maxSteps, after.prefs.ai?.maxSteps);
   push('Температура', before.prefs.ai?.temperature, after.prefs.ai?.temperature);
 
-  push('Стиль общения (персона)', before.directives.style ?? 'mentor', after.directives.style ?? 'mentor');
+  const defaultStyle = getDefaultPersonaStyle();
+  push('Стиль общения (персона)', before.directives.style ?? defaultStyle, after.directives.style ?? defaultStyle);
 
   if (before.directives.instructions !== after.directives.instructions) {
     const prevRules = listRuleLines(before.directives.instructions).length;
@@ -1812,6 +1812,7 @@ export interface EffectiveUiConfig {
     staleAfterDays: number | null;
     overloadShieldEnabled: boolean;
   };
+  builtinPersonas: string[];
   personas: Array<{
     id: string;
     name: string;
@@ -1887,6 +1888,8 @@ export function resolveEffectiveUiConfig(
     .filter((rule) => !overriddenThemePatterns.has(rule.pattern.toLowerCase()))
     .map((rule) => ({ ...rule }));
 
+  const builtinPersonas = getBuiltinPersonaIds(manifest);
+
   const personas = Object.values(prefs.brain?.customPersonas ?? {})
     .sort((a, b) => a.id.localeCompare(b.id))
     .map((p) => ({
@@ -1924,6 +1927,7 @@ export function resolveEffectiveUiConfig(
       staleAfterDays: prefs.adhd?.staleAfterDays ?? null,
       overloadShieldEnabled: prefs.adhd?.overloadShield?.enabled ?? true,
     },
+    builtinPersonas,
     personas,
     summary: {
       activeRoutinesCount: routines.filter((r) => r.enabled).length,

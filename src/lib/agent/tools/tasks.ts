@@ -1072,32 +1072,31 @@ export const tasksTools: Tool[] = [
     name: 'set_reminder',
     effect: { kind: 'create' },
     description:
-      'Ставит точное напоминание в Telegram: задача с датой и (опционально) повтором. Время — ISO-8601 или смещение в минутах.',
+      'Напоминание в Telegram (ISO-8601 или смещение в минутах, опц. повтор).',
     schema: {
       type: 'object',
       properties: {
-        title: { type: 'string', description: 'О чём напомнить, например «Позвонить маме».' },
+        title: { type: 'string', description: 'Текст напоминания.' },
         remind_at: {
           type: 'string',
-          description:
-            'Когда напомнить: ISO-8601 «2026-03-16T09:00:00+01:00» или «2026-03-16 09:00» (локальное время).',
+          description: 'ISO-8601 или «YYYY-MM-DD HH:MM» (локальное время).',
         },
         remind_in_minutes: {
           type: 'integer',
-          description: 'Смещение в минутах от текущего момента (например 60).',
+          description: 'Через N минут.',
         },
         recurrence: {
           type: 'object',
-          description: 'Правило повтора: {"freq":"daily|weekly|monthly|yearly","interval":N}.',
+          description: '{"freq":"daily|weekly|monthly|yearly","interval":N}.',
         },
-        notes: { type: 'string', description: 'Детали к напоминанию.' },
+        notes: { type: 'string', description: 'Детали.' },
         category_name: {
           type: 'string',
-          description: 'Категория («Быт», «Работа», …); неизвестная — задача без категории.',
+          description: 'Категория.',
         },
         subcategory_name: {
           type: 'string',
-          description: 'Подкатегория («YouTube», «Гигиена и уборка», «Питание», …).',
+          description: 'Подкатегория.',
         },
       },
       required: ['title'],
@@ -1108,34 +1107,34 @@ export const tasksTools: Tool[] = [
     name: 'add_task',
     effect: { kind: 'create' },
     description:
-      'Добавляет задачу в список дел: категория, подкатегория, шаги, заметки, напоминание, срок и повтор.',
+      'Добавить задачу (категория, подкатегория, шаги, заметки, напоминание, срок, повтор).',
     schema: {
       type: 'object',
       properties: {
-        title: { type: 'string', description: 'Название задачи.' },
+        title: { type: 'string', description: 'Название.' },
         category_name: {
           type: 'string',
-          description: 'Категория («Работа», «Быт», «Хобби», …); неизвестная — без категории.',
+          description: 'Категория.',
         },
         subcategory_name: {
           type: 'string',
-          description: 'Подкатегория («YouTube», «Церковь», «Гигиена и уборка», «Питание», …); может сама определить категорию.',
+          description: 'Подкатегория.',
         },
         steps: {
           type: 'array',
           items: { type: 'string' },
-          description: 'Короткие атомарные шаги (до 15 минут каждый).',
+          description: 'Шаги (<=15 мин).',
         },
-        notes: { type: 'string', description: 'Дополнительные заметки к задаче.' },
-        remind_at: { type: 'string', description: 'Время напоминания ISO-8601.' },
-        due_at: { type: 'string', description: 'Срок выполнения ISO-8601.' },
+        notes: { type: 'string', description: 'Заметки.' },
+        remind_at: { type: 'string', description: 'Напоминание ISO-8601.' },
+        due_at: { type: 'string', description: 'Срок ISO-8601.' },
         recurrence: {
           type: 'object',
-          description: 'Правило повтора: {"freq":"daily|weekly|monthly|yearly","interval":N}.',
+          description: '{"freq":"daily|weekly|monthly|yearly","interval":N}.',
         },
         remind_in_minutes: {
           type: 'integer',
-          description: 'Смещение в минутах от текущего момента для таймера.',
+          description: 'Через N минут.',
         },
       },
       required: ['title'],
@@ -1145,27 +1144,25 @@ export const tasksTools: Tool[] = [
   {
     name: 'add_tasks_batch',
     effect: { kind: 'create', bulk: true },
-    description:
-      'Добавляет сразу несколько задач за один раз (импорт списка дел или напоминаний со скриншота).',
+    description: 'Добавить несколько задач списком за один вызов.',
     schema: {
       type: 'object',
       properties: {
         tasks: {
           type: 'array',
-          description:
-            'Список задач: {title, category_name?, subcategory_name?, notes?, remind_at?, due_at?, recurrence?}.',
+          description: 'Список задач.',
           items: {
             type: 'object',
             properties: {
-              title: { type: 'string', description: 'Название задачи (обязательно).' },
-              category_name: { type: 'string', description: 'Категория задачи.' },
-              subcategory_name: { type: 'string', description: 'Подкатегория задачи.' },
-              notes: { type: 'string', description: 'Детали задачи.' },
-              remind_at: { type: 'string', description: 'Время напоминания ISO-8601.' },
-              due_at: { type: 'string', description: 'Срок выполнения ISO-8601.' },
+              title: { type: 'string', description: 'Название (обяз.).' },
+              category_name: { type: 'string', description: 'Категория.' },
+              subcategory_name: { type: 'string', description: 'Подкатегория.' },
+              notes: { type: 'string', description: 'Детали.' },
+              remind_at: { type: 'string', description: 'Напоминание ISO-8601.' },
+              due_at: { type: 'string', description: 'Срок ISO-8601.' },
               recurrence: {
                 type: 'object',
-                description: 'Правило повтора: {"freq":"daily|weekly|monthly|yearly"}.',
+                description: '{"freq":"daily|weekly|monthly|yearly"}.',
               },
             },
             required: ['title'],
@@ -1180,11 +1177,11 @@ export const tasksTools: Tool[] = [
     name: 'complete_task',
     effect: { kind: 'mutate' },
     description:
-      'Отмечает задачу выполненной по названию или фрагменту. При повторе создаёт следующую итерацию.',
+      'Отметить задачу выполненной (для повторяющейся создаст следующую).',
     schema: {
       type: 'object',
       properties: {
-        query: { type: 'string', description: 'Название задачи или его часть.' },
+        query: { type: 'string', description: 'Название или фрагмент.' },
       },
       required: ['query'],
     },
@@ -1194,14 +1191,14 @@ export const tasksTools: Tool[] = [
     name: 'list_tasks',
     effect: { kind: 'read' },
     description:
-      'Показывает актуальные незавершённые задачи с категорией, повтором, ближайшим напоминанием и числом шагов.',
+      'Открытые задачи с категорией, повтором, напоминанием и шагами.',
     schema: {
       type: 'object',
       properties: {
-        category_name: { type: 'string', description: 'Фильтр по категории (без учёта регистра).' },
+        category_name: { type: 'string', description: 'Фильтр по категории.' },
         subcategory_name: {
           type: 'string',
-          description: 'Фильтр по подкатегории (без учёта регистра и с алиасами).',
+          description: 'Фильтр по подкатегории.',
         },
       },
       required: [],
@@ -1212,27 +1209,27 @@ export const tasksTools: Tool[] = [
     name: 'update_task',
     effect: { kind: 'mutate' },
     description:
-      'Обновляет или переносит задачу: название, напоминание/срок, категорию, подкатегорию, заметку, повтор.',
+      'Обновить/перенести задачу (название, время, срок, категорию, заметку, повтор).',
     schema: {
       type: 'object',
       properties: {
-        query: { type: 'string', description: 'Название существующей задачи или его часть.' },
-        new_title: { type: 'string', description: 'Новое название задачи.' },
-        remind_at: { type: 'string', description: 'Новое время напоминания ISO-8601.' },
+        query: { type: 'string', description: 'Название или фрагмент.' },
+        new_title: { type: 'string', description: 'Новое название.' },
+        remind_at: { type: 'string', description: 'Напоминание ISO-8601.' },
         remind_in_minutes: {
           type: 'integer',
-          description: 'Перенос на N минут от текущего момента.',
+          description: 'Перенос на N минут.',
         },
-        due_at: { type: 'string', description: 'Новый срок выполнения ISO-8601.' },
-        category_name: { type: 'string', description: 'Новая категория.' },
+        due_at: { type: 'string', description: 'Срок ISO-8601.' },
+        category_name: { type: 'string', description: 'Категория.' },
         subcategory_name: {
           type: 'string',
-          description: 'Новая подкатегория (пустая строка — очистить).',
+          description: 'Подкатегория ("" — очистить).',
         },
-        notes: { type: 'string', description: 'Новая заметка (пустая строка — очистить).' },
+        notes: { type: 'string', description: 'Заметка ("" — очистить).' },
         recurrence: {
           type: 'object',
-          description: 'Правило повтора или строка «none» для отключения.',
+          description: 'Правило повтора или "none".',
         },
       },
       required: ['query'],
@@ -1242,11 +1239,11 @@ export const tasksTools: Tool[] = [
   {
     name: 'delete_task',
     effect: { kind: 'destroy', recovery: 'trash' },
-    description: 'Удаляет задачу в корзину (хранится 30 дней, можно восстановить).',
+    description: 'Удалить задачу в корзину (хранится 30 дней).',
     schema: {
       type: 'object',
       properties: {
-        query: { type: 'string', description: 'Название задачи или его часть.' },
+        query: { type: 'string', description: 'Название или фрагмент.' },
       },
       required: ['query'],
     },
@@ -1255,12 +1252,11 @@ export const tasksTools: Tool[] = [
   {
     name: 'auto_detect_tasks',
     effect: { kind: 'mutate' },
-    description:
-      'Анализирует рассказ о совершённом действии и закрывает соответствующую открытую задачу (с повторами).',
+    description: 'Найти и закрыть выполненную по рассказу задачу.',
     schema: {
       type: 'object',
       properties: {
-        action_text: { type: 'string', description: 'Текст о выполненном действии.' },
+        action_text: { type: 'string', description: 'Текст о действии.' },
       },
       required: ['action_text'],
     },

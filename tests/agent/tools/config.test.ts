@@ -22,7 +22,7 @@ import { medicationTools } from '../../../src/lib/agent/tools/medications';
 import { reasoningTools } from '../../../src/lib/agent/tools/reasoning';
 import { resetConfigCache, setConfigOverrides } from '../../../src/lib/config';
 import { sealByok } from '../../../src/lib/crypto';
-import { getOverlay } from '../../../src/lib/overlay';
+import { getOverlay, getPersonaStyleText } from '../../../src/lib/overlay';
 import { upsertChapter, getChapter } from '../../../src/lib/dal/docs';
 import {
   createAccount,
@@ -506,6 +506,166 @@ describe('мозг бота: правила, кастомные персоны, 
     });
     expect(delCustom.ok).toBe(true);
     expect((await captureSettingsState(USER)).directives.style).toBe('mentor');
+  });
+
+  it('manage_personas: правка базовой персоны mentor (с name и без), reset/delete до дефолта и переключение', async () => {
+    const personasTool = tool(configTools, 'manage_personas');
+    expect(personasTool.confirmWhen?.({ action: 'upsert', id: 'mentor' })).toBe(false);
+    expect(personasTool.confirmWhen?.({ action: 'switch', id: 'mentor' })).toBe(false);
+    expect(personasTool.confirmWhen?.({ action: 'reset', id: 'mentor' })).toBe(true);
+    expect(personasTool.confirmWhen?.({ action: 'delete', id: 'mentor' })).toBe(true);
+
+    // 1. Правка базовой персоны mentor без указания name (не должно добавлять префикс "mentor: ")
+    const upsertNoName = await runToolCall(configTools, 'manage_personas', {
+      action: 'upsert',
+      id: 'mentor',
+      instructions: 'Говори предельно чётко, списком из 3 пунктов.',
+    });
+    expect(upsertNoName.ok).toBe(true);
+    expect(upsertNoName.content).toContain('Базовая персона');
+    expect(upsertNoName.content).toContain('reset');
+
+    const prefsAfterNoName = await loadUserPrefs(USER);
+    expect(prefsAfterNoName.brain?.customPersonas?.mentor?.instructions).toBe(
+      'Говори предельно чётко, списком из 3 пунктов.',
+    );
+    expect(prefsAfterNoName.brain?.customPersonas?.mentor?.description).toBe('');
+
+    const gotWithOverride = await runToolCall(configTools, 'get_settings', { section: 'brain' });
+    expect(gotWithOverride.ok).toBe(true);
+    expect(gotWithOverride.content).toContain('персона=mentor (изменена)');
+    expect(gotWithOverride.content).toContain('кастомных персон=0');
+    expect(gotWithOverride.content).toContain('изменено базовых=1');
+    const summaryWithOverride = buildSettingsPrefsSummary(await captureSettingsState(USER), 1);
+    expect(summaryWithOverride.prefs_summary.has_overrides).toBe(true);
+
+    const listAfterNoName = await runToolCall(configTools, 'manage_personas', { action: 'list' });
+    expect(listAfterNoName.ok).toBe(true);
+    expect(listAfterNoName.content).toContain('[базовая, изменена]');
+    const listData1 = listAfterNoName.data as {
+      builtin: Array<{ id: string; overridden: boolean; instructions: string }>;
+    };
+    expect(listData1.builtin.find((b) => b.id === 'mentor')?.overridden).toBe(true);
+
+    const promptNoName = buildSystemPrompt({
+      locale: 'ru',
+      profile: {
+        personaStyle: 'mentor',
+        customPersonas: prefsAfterNoName.brain?.customPersonas ?? null,
+      },
+      now: NOW,
+    });
+    expect(promptNoName).toContain('Стиль общения: Говори предельно чётко, списком из 3 пунктов.');
+    expect(promptNoName).not.toContain('Стиль общения: mentor:');
+
+    // 2. Правка базовой персоны mentor с явным name и description, затем повторный upsert без description сохраняет существующий description
+    const upsertWithName = await runToolCall(configTools, 'manage_personas', {
+      action: 'upsert',
+      id: 'mentor',
+      name: 'Жёсткий ментор',
+      description: 'Краткий фокус',
+      instructions: 'Сразу указывай на узкие места.',
+    });
+    expect(upsertWithName.ok).toBe(true);
+    expect((await loadUserPrefs(USER)).brain?.customPersonas?.mentor?.description).toBe('Краткий фокус');
+
+    const upsertKeepDesc = await runToolCall(configTools, 'manage_personas', {
+      action: 'upsert',
+      id: 'mentor',
+      instructions: 'Сразу указывай на узкие места и риски.',
+    });
+    expect(upsertKeepDesc.ok).toBe(true);
+    expect((await loadUserPrefs(USER)).brain?.customPersonas?.mentor?.description).toBe('Краткий фокус');
+
+    const prefsAfterWithName = await loadUserPrefs(USER);
+    const promptWithName = buildSystemPrompt({
+      locale: 'ru',
+      profile: {
+        personaStyle: 'mentor',
+        customPersonas: prefsAfterWithName.brain?.customPersonas ?? null,
+      },
+      now: NOW,
+    });
+    expect(promptWithName).toContain('Стиль общения: Жёсткий ментор: Сразу указывай на узкие места и риски.');
+
+    // 3. Сброс через action: 'reset' (с опущенным id — берётся активная базовая персона mentor)
+    const resetRes = await runToolCall(configTools, 'manage_personas', {
+      action: 'reset',
+      confirm: true,
+    });
+    expect(resetRes.ok).toBe(true);
+    expect((await loadUserPrefs(USER)).brain?.customPersonas?.mentor).toBeUndefined();
+
+    const listAfterReset = await runToolCall(configTools, 'manage_personas', { action: 'list' });
+    const listData2 = listAfterReset.data as {
+      builtin: Array<{ id: string; overridden: boolean }>;
+    };
+    expect(listData2.builtin.find((b) => b.id === 'mentor')?.overridden).toBe(false);
+
+    const promptDefault = buildSystemPrompt({
+      locale: 'ru',
+      profile: {
+        personaStyle: 'mentor',
+        customPersonas: (await loadUserPrefs(USER)).brain?.customPersonas ?? null,
+      },
+      now: NOW,
+    });
+    expect(promptDefault).toContain(`Стиль общения: ${getPersonaStyleText('mentor', 'ru')}`);
+
+    // 4. Переопределение mentor снова и сброс через action: 'delete', повторный delete -> ok: false
+    await runToolCall(configTools, 'manage_personas', {
+      action: 'upsert',
+      id: 'mentor',
+      name: 'Тёплый наставник',
+      instructions: 'Мягкая поддержка.',
+    });
+    const delOverride = await runToolCall(configTools, 'manage_personas', {
+      action: 'delete',
+      id: 'mentor',
+      confirm: true,
+    });
+    expect(delOverride.ok).toBe(true);
+    expect((await loadUserPrefs(USER)).brain?.customPersonas?.mentor).toBeUndefined();
+
+    const delAgain = await runToolCall(configTools, 'manage_personas', {
+      action: 'delete',
+      id: 'mentor',
+      confirm: true,
+    });
+    expect(delAgain.ok).toBe(false);
+
+    // 5. Создание кастомной персоны, переключение между ней и mentor, и удаление
+    const addCustom = await runToolCall(configTools, 'manage_personas', {
+      action: 'upsert',
+      id: 'sprint_coach',
+      name: 'Спринт-коуч',
+      instructions: 'Фокус только на одном шаге.',
+      activate: false,
+    });
+    expect(addCustom.ok).toBe(true);
+    expect((await captureSettingsState(USER)).directives.style ?? 'mentor').toBe('mentor');
+
+    const switchToCustom = await runToolCall(configTools, 'manage_personas', {
+      action: 'switch',
+      name: 'Спринт-коуч',
+    });
+    expect(switchToCustom.ok).toBe(true);
+    expect((await captureSettingsState(USER)).directives.style).toBe('sprint_coach');
+
+    const switchToMentor = await runToolCall(configTools, 'manage_personas', {
+      action: 'switch',
+      id: 'mentor',
+    });
+    expect(switchToMentor.ok).toBe(true);
+    expect((await captureSettingsState(USER)).directives.style).toBe('mentor');
+
+    const removeCustom = await runToolCall(configTools, 'manage_personas', {
+      action: 'delete',
+      id: 'sprint_coach',
+      confirm: true,
+    });
+    expect(removeCustom.ok).toBe(true);
+    expect((await loadUserPrefs(USER)).brain?.customPersonas?.sprint_coach).toBeUndefined();
   });
 
   it('manage_docs защищает 07_custom_instructions и работает с обычными главами; manage_backlog игнорирует скиллы', async () => {
@@ -1033,9 +1193,11 @@ describe('Волна 2: конфиг поведения, финансов, дн�
 
     // 2. resolveEffectiveUiConfig: дефолты оверлея против оверрайдов UserPrefs
     const manifest = getOverlay().manifest;
+    const expectedBuiltinPersonas = Object.keys(manifest.prompts.personaStyles ?? {});
     const defaultUi = resolveEffectiveUiConfig(manifest, {}, 'en');
     expect(defaultUi.brand.assistantName).toBe(manifest.brand.assistantName);
     expect(defaultUi.miniapp.tabs).toEqual(manifest.miniapp.tabs);
+    expect(defaultUi.builtinPersonas).toEqual(expectedBuiltinPersonas);
 
     const populatedPrefs = await saveUserPrefs(USER, {
       assistantName: 'Nova',
@@ -1046,6 +1208,13 @@ describe('Волна 2: конфиг поведения, финансов, дн�
       },
       brain: {
         customPersonas: {
+          mentor: {
+            id: 'mentor',
+            name: 'Mentor Override',
+            description: 'Custom mentor',
+            instructions: 'Stay sharp.',
+            updatedAt: '2026-11-24T12:00:00Z',
+          },
           coach: {
             id: 'coach',
             name: 'Coach',
@@ -1090,7 +1259,8 @@ describe('Волна 2: конфиг поведения, финансов, дн�
       roleLabel: 'Trips',
     });
     expect(effectiveUi.adhd.focusLimit).toBe(2);
-    expect(effectiveUi.personas.map((p) => p.id)).toEqual(['coach']);
+    expect(effectiveUi.builtinPersonas).toEqual(expectedBuiltinPersonas);
+    expect(effectiveUi.personas.map((p) => p.id)).toEqual(['coach', 'mentor']);
     expect(effectiveUi.summary).toEqual({
       activeRoutinesCount: 1,
       totalRoutinesCount: 1,
@@ -1174,7 +1344,7 @@ describe('Волна 2: конфиг поведения, финансов, дн�
       { name: 'manage_routines', reads: ['list', 'preview', ' LIST '], writes: ['upsert', 'pause', 'resume', 'delete'] },
       { name: 'manage_presets', reads: ['list'], writes: ['save', 'apply', 'delete'] },
       { name: 'manage_rules', reads: ['list'], writes: ['add', 'edit', 'remove'] },
-      { name: 'manage_personas', reads: ['list'], writes: ['switch', 'upsert', 'delete'] },
+      { name: 'manage_personas', reads: ['list'], writes: ['switch', 'upsert', 'reset', 'delete'] },
       { name: 'manage_categories', reads: ['list'], writes: ['create', 'rename', 'delete'] },
       { name: 'manage_docs', reads: ['list', 'read'], writes: ['update', 'delete'] },
       { name: 'manage_backlog', reads: ['list'], writes: ['add', 'resolve', 'delete'] },

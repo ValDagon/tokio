@@ -8,7 +8,7 @@
 [![SQLite](https://img.shields.io/badge/SQLite-24%20Tables-003B57.svg)](src/lib/db/tables.ts)
 [![Mini App](https://img.shields.io/badge/Mini%20App-React%2019-61DAFB.svg)](miniapp/)
 [![Locales](https://img.shields.io/badge/i18n-EN%20%7C%20RU%20%7C%20SR%20%7C%20JA-informational.svg)](locales/)
-[![Tests](https://img.shields.io/badge/tests-2179%20%2B%2057%20passed-brightgreen.svg)](tests/)
+[![Tests](https://img.shields.io/badge/tests-2195%20%2B%2062%20passed-brightgreen.svg)](tests/)
 
 **Tokio** は、**Telegram Serverless**（`tgcloud.ai`）向けにネイティブ設計されたオープンソースのパーソナル AI アシスタントコアです。24 テーブルの組み込み SQLite を備えた V8 アイソレート上で動作し、5 タブ構成の **React 19 Telegram Mini App** と**標準 4 言語**（`EN`、`RU`、`SR-Latn`、`JA`）に対応し、**宣言的 Level 1 オーバーレイ**によって共通コアと個別設定を明確に分離します。
 
@@ -71,8 +71,12 @@ npm install
 ```bash
 npm run check:leaks
 npm run typecheck
-npm test
+npm test               # Layer 1 決定論的 Vitest テストスイート
 npm run build
+
+# 任意：Layer 2 AI Evals（実際の runAgent() + :memory: SQLite；デプロイゲートとは別枠）
+npm run eval:dry       # オフライン構造チェック
+npm run eval           # ライブ LLM 評価（API キー必須）
 
 cd miniapp
 npm run lint

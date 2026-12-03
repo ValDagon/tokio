@@ -501,37 +501,35 @@ async function getInboxDigest(args: ToolArgs, ctx: ToolContext): Promise<ToolOut
 const KG_SCHEMA_PROPERTIES = {
   entities: {
     type: 'array',
-    description:
-      'Опционально: сущности (люди, места, проекты, организации), упомянутые в заметке, для графа знаний.',
+    description: 'Опц.: сущности из заметки для графа знаний.',
     items: {
       type: 'object',
       properties: {
-        name: { type: 'string', description: 'Основное имя или название сущности.' },
+        name: { type: 'string', description: 'Имя/название.' },
         kind: {
           type: 'string',
           enum: ['person', 'place', 'project', 'org', 'other'],
-          description: 'Тип сущности.',
+          description: 'Тип.',
         },
         aliases: {
           type: 'array',
           items: { type: 'string' },
-          description: 'Альтернативные имена или сокращения.',
+          description: 'Алиасы.',
         },
-        description: { type: 'string', description: 'Краткий факт или роль.' },
+        description: { type: 'string', description: 'Краткий факт/роль.' },
       },
       required: ['name'],
     },
   },
   relations: {
     type: 'array',
-    description:
-      'Опционально: связи между сущностями (например: работает в / живёт в / руководит).',
+    description: 'Опц.: связи между сущностями.',
     items: {
       type: 'object',
       properties: {
-        subject: { type: 'string', description: 'Имя субъекта.' },
-        predicate: { type: 'string', description: 'Предикат (связь).' },
-        object: { type: 'string', description: 'Имя объекта.' },
+        subject: { type: 'string', description: 'Субъект.' },
+        predicate: { type: 'string', description: 'Связь.' },
+        object: { type: 'string', description: 'Объект.' },
       },
       required: ['subject', 'predicate', 'object'],
     },
@@ -542,16 +540,14 @@ export const notesTools: Tool[] = [
   {
     name: 'add_note',
     effect: { kind: 'create' },
-    description:
-      'Сохраняет мысль, инсайт или заметку на канбан-доске. Колонка по умолчанию — «Сырое» (raw).',
+    description: 'Сохранить мысль/заметку на доске (дефолт — «Сырое» raw).',
     schema: {
       type: 'object',
       properties: {
-        text: { type: 'string', description: 'Содержимое мысли или заметки.' },
+        text: { type: 'string', description: 'Текст заметки.' },
         column: {
           type: 'string',
-          description:
-            'Колонка: raw/inbox/«сырое»/«входящие», idea/ideas/«идеи», note/self/useful/archive/«о себе»/«полезное», todo/possible_tasks/«возможные задачи».',
+          description: 'Колонка: raw/inbox, idea, note/self/useful/archive, todo.',
         },
         ...KG_SCHEMA_PROPERTIES,
       },
@@ -562,8 +558,7 @@ export const notesTools: Tool[] = [
   {
     name: 'search_notes',
     effect: { kind: 'read' },
-    description:
-      'Ищет в заметках и долговременной памяти по смыслу (векторный поиск) и по ключевым словам.',
+    description: 'Поиск по заметкам и памяти (векторный + ключевые слова).',
     schema: {
       type: 'object',
       properties: {
@@ -576,12 +571,12 @@ export const notesTools: Tool[] = [
   {
     name: 'edit_note',
     effect: { kind: 'mutate' },
-    description: 'Редактирует текст существующей заметки на канбан-доске.',
+    description: 'Изменить текст заметки на доске.',
     schema: {
       type: 'object',
       properties: {
-        query: { type: 'string', description: 'Фрагмент текста или ключевые слова заметки.' },
-        new_text: { type: 'string', description: 'Новый текст заметки.' },
+        query: { type: 'string', description: 'Фрагмент текста.' },
+        new_text: { type: 'string', description: 'Новый текст.' },
         ...KG_SCHEMA_PROPERTIES,
       },
       required: ['query', 'new_text'],
@@ -591,14 +586,14 @@ export const notesTools: Tool[] = [
   {
     name: 'move_note',
     effect: { kind: 'mutate' },
-    description: 'Перемещает заметку между колонками канбан-доски.',
+    description: 'Переместить заметку в другую колонку.',
     schema: {
       type: 'object',
       properties: {
-        query: { type: 'string', description: 'Фрагмент текста заметки.' },
+        query: { type: 'string', description: 'Фрагмент текста.' },
         target_column: {
           type: 'string',
-          description: 'Целевая колонка: raw, idea, note, todo (и их русские синонимы).',
+          description: 'Колонка: raw, idea, note, todo.',
         },
       },
       required: ['query', 'target_column'],
@@ -608,12 +603,11 @@ export const notesTools: Tool[] = [
   {
     name: 'delete_note',
     effect: { kind: 'destroy', recovery: 'trash' },
-    description:
-      'Удаляет заметку в корзину (хранится 30 дней с возможностью восстановления).',
+    description: 'Удалить заметку в корзину (хранится 30 дней).',
     schema: {
       type: 'object',
       properties: {
-        query: { type: 'string', description: 'Фрагмент текста заметки.' },
+        query: { type: 'string', description: 'Фрагмент текста.' },
       },
       required: ['query'],
     },
@@ -622,12 +616,11 @@ export const notesTools: Tool[] = [
   {
     name: 'get_inbox_digest',
     effect: { kind: 'read' },
-    description:
-      'Дайджест последних необработанных заметок из «Сырого» (raw) для утреннего разбора.',
+    description: 'Последние заметки из «Сырого» (raw) для разбора.',
     schema: {
       type: 'object',
       properties: {
-        limit: { type: 'integer', description: 'Сколько заметок вывести (по умолчанию 10).' },
+        limit: { type: 'integer', description: 'Лимит (дефолт 10).' },
       },
       required: [],
     },

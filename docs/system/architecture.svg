@@ -107,7 +107,7 @@
   <text x="80" y="560" class="sans" font-size="13.5" fill="#E2E8F0">• Web UI running inside Telegram</text>
   <text x="80" y="590" class="sans" font-size="13.5" fill="#E2E8F0">• 5 core tabs:</text>
   <text x="93" y="613" class="sans" font-size="13" font-weight="600" fill="#67E8F9">Today · Tasks · Finances</text>
-  <text x="93" y="635" class="sans" font-size="13" font-weight="600" fill="#67E8F9">Inbox · System</text>
+  <text x="93" y="635" class="sans" font-size="13" font-weight="600" fill="#67E8F9">Notes · System</text>
   <text x="80" y="665" class="sans" font-size="13.5" fill="#E2E8F0">• 4 locales: EN / RU / SR / JA</text>
   <text x="80" y="695" class="sans" font-size="13.5" fill="#E2E8F0">• Bring Your Own API Key (BYOK)</text>
   <text x="80" y="725" class="sans" font-size="13.5" fill="#E2E8F0">• Skills, backlog, diagnostics</text>
@@ -116,7 +116,7 @@
   <!-- ==================== BLOCK 2: CORE IN ISOLATE ==================== -->
   <rect x="470" y="152" width="435" height="638" rx="18" fill="url(#indigoGrad)" stroke="#818CF8" stroke-width="1.8" />
   <text x="492" y="188" class="sans" font-size="20" font-weight="700" fill="#A5B4FC">
-    2. Server Core (91 TS Modules)
+    2. Server Core (92 TS Modules)
   </text>
 
   <!-- Card 2A: Routing & RPC -->
@@ -174,7 +174,7 @@
     🤖 Agent Engine (<tspan class="mono" font-size="13.5" fill="#FCD34D">runAgent</tspan>)
   </text>
   <text x="986" y="254" class="sans" font-size="13" fill="#E2E8F0">
-    60 native tools + runtime .md skills (list_skills / read_skill / draft_skill)
+    75 native tools + runtime .md skills (list_skills / read_skill / draft_skill)
   </text>
   <text x="986" y="278" class="sans" font-size="12.5" fill="#94A3B8">
     26s soft deadline · Write-Gate confirm for destructive actions (stored in kv)

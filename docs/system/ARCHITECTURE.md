@@ -8,7 +8,7 @@ Tokio is an open-source personal AI assistant core built for **Telegram Serverle
 
 - **V8 Isolate Execution (`tgcloud.ai`)**:
   - `build.mjs` transpiles `src/**/*.ts` into `tgcloud/**/*.js` using `esbuild` while bundling `src/schema.ts`, `src/handlers/{message,callback_query}.ts`, `src/lib/overlay.ts`, `src/lib/i18n.ts`, and `src/lib/agent/tools/index.ts`.
-  - **Module Cap**: `MODULE_CAP = 100` (currently 91 deployed `.js` modules in `tgcloud/`). `build.mjs` fails fast if the emitted module count exceeds 100, and `scripts/check_bundle_graph.mjs` verifies that every relative import inside `tgcloud/` resolves.
+  - **Module Cap**: `MODULE_CAP = 100` (currently 92 deployed `.js` modules in `tgcloud/`). `build.mjs` fails fast if the emitted module count exceeds 100, and `scripts/check_bundle_graph.mjs` verifies that every relative import inside `tgcloud/` resolves.
   - **Zero Native C++ Addons / Zero Runtime `node:fs`**: All cryptography, HTTP helpers, and runtime assets execute purely in TypeScript/JavaScript inside the isolate.
   - **No Background Daemons**: Persistent timers (`setTimeout`/`setInterval`) are unavailable across requests. Scheduled reminders and maintenance tasks run opportunistically via `due_jobs` (`src/lib/dal/due_jobs.ts`) on incoming updates and RPC calls.
 
@@ -33,7 +33,8 @@ Tokio is an open-source personal AI assistant core built for **Telegram Serverle
 
 ## 3. Agent Runtime & Core Engines
 
-- **ReAct Engine (`src/lib/agent/engine.ts`)**: Native tool-calling loop with **60 registered tools** (`src/lib/agent/tools/index.ts` across `tasks`, `finances`, `notes`, `medications`, `runway`, `triage`, `diary`, `reasoning`, `systemDocs`, `trash`, and runtime `skills`) and persistent checkpoints in `agent_state`.
+- **Agent Engine (`src/lib/agent/engine.ts`)**: Native tool-calling loop with **75 registered tools** (`src/lib/agent/tools/index.ts` across `tasks`, `finances`, `notes`, `medications`, `runway`, `triage`, `diary`, `reasoning`, `systemDocs`, `trash`, and runtime `skills`) and persistent checkpoints in `agent_state`. Uses `compactToolCatalog` to omit duplicate JSON schemas from the system prompt without breaking prefix caching, `isReadOnlyCall` for conditional read-only batching on multi-action `manage_*` tools, and a bulk trash-delete confirmation guard (`batch` + `confirm_next_trash` with fail-closed `parseConfirmation` in `kv`).
+- **Layer 2 AI Evals (`evals/`, `vitest.eval.config.ts`)**: Optional live-LLM evaluation suite (`npm run eval` / `npm run eval:dry`) running real `runAgent()` against `:memory:` SQLite and the active overlay, isolated from deterministic Layer 1 `npm test` deploy gates.
 - **Pure-TS BYOK Crypto (`src/lib/crypto.ts`, `src/lib/vendor/crypto.ts`)**: RFC 8439 ChaCha20-Poly1305 encryption and HMAC-SHA256 key handling for user-provided Gemini API keys (`/key` when enabled).
 - **Multimodal Processing**: Voice STT (`src/lib/stt.ts`) and receipt/balance screenshot OCR (`src/lib/vision.ts`).
 - **Deterministic Financial Parser (`src/lib/financial-parser.ts`)**: Parses expenses, income, transfers, and balances with instant rollback (`/undo` and inline callback buttons).

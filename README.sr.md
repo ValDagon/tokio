@@ -8,7 +8,7 @@
 [![SQLite](https://img.shields.io/badge/SQLite-24%20Tables-003B57.svg)](src/lib/db/tables.ts)
 [![Mini App](https://img.shields.io/badge/Mini%20App-React%2019-61DAFB.svg)](miniapp/)
 [![Locales](https://img.shields.io/badge/i18n-EN%20%7C%20RU%20%7C%20SR%20%7C%20JA-informational.svg)](locales/)
-[![Tests](https://img.shields.io/badge/tests-2179%20%2B%2057%20passed-brightgreen.svg)](tests/)
+[![Tests](https://img.shields.io/badge/tests-2195%20%2B%2062%20passed-brightgreen.svg)](tests/)
 
 **Tokio** je open-source jezgro ličnog AI asistenta nativno projektovano za **Telegram Serverless** (`tgcloud.ai`). Izvršava se u potpunosti unutar V8 izolata nad ugrađenom SQLite bazom od 24 tabele, uključuje **React 19 Telegram Mini App** sa 5 kartica, podržava **4 jezika od samog početka** (`EN`, `RU`, `SR-Latn`, `JA`) i razdvaja neutralnu mehaniku jezgra od lične konfiguracije putem **deklarativnih overlay paketa nivoa 1**.
 
@@ -71,8 +71,12 @@ Bez kreiranja privatnih fajlova, Tokio automatski kompajlira [`example/overlay/`
 ```bash
 npm run check:leaks
 npm run typecheck
-npm test
+npm test               # Deterministički Vitest testovi nivoa 1
 npm run build
+
+# Opciono: Layer 2 AI Evals (živi runAgent() + :memory: SQLite; odvojeno od deploy provera)
+npm run eval:dry       # Offline provera strukture
+npm run eval           # Živi LLM eval (zahteva API ključ)
 
 cd miniapp
 npm run lint

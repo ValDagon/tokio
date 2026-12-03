@@ -39,7 +39,12 @@ import {
   saveDirectives,
   splitDirectives,
 } from '../../learning';
-import { findOverlaySkill, getOverlaySkills } from '../../overlay';
+import {
+  findOverlaySkill,
+  getBuiltinPersonaIds,
+  getDefaultPersonaStyle,
+  getOverlaySkills,
+} from '../../overlay.js';
 import { loadUserPrefs } from '../../prefs';
 import { listLiabilities } from '../../dal/finances';
 import { listDoses, listMedications } from '../../dal/medications';
@@ -363,8 +368,6 @@ async function synthesizeLifeContext(args: ToolArgs, ctx: ToolContext): Promise<
 // update_custom_directives / get_custom_directives
 // ---------------------------------------------------------------------------
 
-const STYLES: readonly string[] = ['mentor', 'strategist', 'calm_partner', 'concise'];
-
 interface DirectivesState {
   instructions: string;
   style: string;
@@ -376,10 +379,11 @@ function parseDirectives(
   customPersonaIds: readonly string[] = [],
 ): DirectivesState {
   const { instructions, style } = splitDirectives(content);
-  const validStyle = style && (STYLES.includes(style) || customPersonaIds.includes(style));
+  const builtinStyles = getBuiltinPersonaIds();
+  const validStyle = style && (builtinStyles.includes(style) || customPersonaIds.includes(style));
   return {
     instructions,
-    style: validStyle ? style : 'mentor',
+    style: validStyle ? style : getDefaultPersonaStyle(),
   };
 }
 
@@ -399,7 +403,7 @@ async function updateCustomDirectives(args: ToolArgs, ctx: ToolContext): Promise
   const requestedStyle = asText(args.persona_style);
   const prefs = await loadUserPrefs(ctx.userId).catch(() => ({ brain: undefined }));
   const customPersonas = prefs.brain?.customPersonas ?? {};
-  const allowedStyles = [...STYLES, ...Object.keys(customPersonas)];
+  const allowedStyles = [...new Set([...getBuiltinPersonaIds(), ...Object.keys(customPersonas)])];
   if (requestedStyle !== null && !allowedStyles.includes(requestedStyle)) {
     return fail(
       `Неизвестный стиль «${requestedStyle}». Доступные: ${allowedStyles.join(', ')}.`,
@@ -868,7 +872,7 @@ export const reasoningTools: Tool[] = [
         instructions: { type: 'string', description: 'Новые правила поведения и стиль общения.' },
         persona_style: {
           type: 'string',
-          description: 'Стиль: mentor, strategist, calm_partner, concise.',
+          description: 'Стиль общения (id встроенной или кастомной персоны; по умолчанию mentor).',
         },
       },
       required: ['instructions'],

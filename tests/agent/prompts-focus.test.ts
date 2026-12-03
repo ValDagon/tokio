@@ -74,10 +74,10 @@ describe('каталог по фокусу', () => {
     }
   });
 
-  it('без фокуса отдаёт все 75 инструментов', () => {
+  it('без фокуса отдаёт все зарегистрированные инструменты', () => {
     const prompt = catalog(null);
 
-    expect(summaries).toHaveLength(75);
+    expect(summaries).toHaveLength(agentTools.length);
     for (const tool of agentTools) {
       expect(prompt).toContain(`- ${tool.name}:`);
     }

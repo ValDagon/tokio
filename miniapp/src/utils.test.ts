@@ -7,6 +7,7 @@ import {
   formatTaskCreatedDate,
   getCurrencySymbol,
   matchesAccountThemePattern,
+  resolvePersonaPresets,
 } from './utils';
 import type { Task } from './types';
 
@@ -594,6 +595,161 @@ describe('groupTasksByDay', () => {
       expect(matchesAccountThemePattern('Savings EUR', 'card|crypto')).toBe(false);
       expect(matchesAccountThemePattern('', 'card')).toBe(false);
       expect(matchesAccountThemePattern('Main Card', '')).toBe(false);
+    });
+  });
+
+  describe('resolvePersonaPresets', () => {
+    const dict: Record<string, string> = {
+      'personas.mentorTitle': 'Mentor & Partner',
+      'personas.mentorDesc': 'Adaptive support',
+      'personas.strategistTitle': 'Strategist',
+      'personas.strategistDesc': 'Structured thinking',
+      'personas.calmPartnerTitle': 'Calm Partner',
+      'personas.calmPartnerDesc': 'Calm dialogue',
+      'personas.conciseTitle': 'Concise',
+      'personas.conciseDesc': 'Minimum words',
+    };
+    const t = (key: string) => dict[key] ?? key;
+
+    it('resolves single built-in mentor with no custom personas', () => {
+      const presets = resolvePersonaPresets(['mentor'], [], t);
+      expect(presets).toEqual([
+        {
+          id: 'mentor',
+          title: 'Mentor & Partner',
+          desc: 'Adaptive support',
+        },
+      ]);
+    });
+
+    it('resolves single built-in mentor with an override as customized', () => {
+      const presets = resolvePersonaPresets(
+        ['mentor'],
+        [
+          {
+            id: 'mentor',
+            name: 'Direct Mentor',
+            description: 'Custom desc',
+            instructions: 'Full instructions',
+          },
+        ],
+        t
+      );
+      expect(presets).toEqual([
+        {
+          id: 'mentor',
+          title: 'Direct Mentor',
+          desc: 'Custom desc',
+          isCustomized: true,
+        },
+      ]);
+
+      // When override name matches id (e.g. "mentor"), keep localized built-in title
+      const sameNameOverride = resolvePersonaPresets(
+        ['mentor'],
+        [
+          {
+            id: 'mentor',
+            name: 'Mentor',
+            description: '',
+            instructions: 'Be concise in mornings.',
+          },
+        ],
+        t
+      );
+      expect(sameNameOverride).toEqual([
+        {
+          id: 'mentor',
+          title: 'Mentor & Partner',
+          desc: 'Be concise in mornings.',
+          isCustomized: true,
+        },
+      ]);
+
+      // Legacy/bad description matching id or name is treated as empty and falls back to instructions
+      const idAsDescOverride = resolvePersonaPresets(
+        ['mentor'],
+        [
+          {
+            id: 'mentor',
+            name: 'Direct Mentor',
+            description: 'mentor',
+            instructions: 'Direct and focused.',
+          },
+        ],
+        t
+      );
+      expect(idAsDescOverride).toEqual([
+        {
+          id: 'mentor',
+          title: 'Direct Mentor',
+          desc: 'Direct and focused.',
+          isCustomized: true,
+        },
+      ]);
+
+      const nameAsDescFallback = resolvePersonaPresets(
+        ['mentor'],
+        [
+          {
+            id: 'mentor',
+            name: 'Direct Mentor',
+            description: 'Direct Mentor',
+            instructions: '',
+          },
+        ],
+        t
+      );
+      expect(nameAsDescFallback).toEqual([
+        {
+          id: 'mentor',
+          title: 'Direct Mentor',
+          desc: 'Adaptive support',
+          isCustomized: true,
+        },
+      ]);
+    });
+
+    it('appends custom personas after built-ins', () => {
+      const presets = resolvePersonaPresets(
+        ['mentor'],
+        [
+          {
+            id: 'critic',
+            name: 'Devil Advocate',
+            description: '',
+            instructions: 'Challenge weak assumptions.',
+          },
+        ],
+        t
+      );
+      expect(presets).toHaveLength(2);
+      expect(presets[0]).toEqual({
+        id: 'mentor',
+        title: 'Mentor & Partner',
+        desc: 'Adaptive support',
+      });
+      expect(presets[1]).toEqual({
+        id: 'critic',
+        title: 'Devil Advocate',
+        desc: 'Challenge weak assumptions.',
+        isCustom: true,
+      });
+    });
+
+    it('resolves multi-persona overlays and deduplicates/falls back cleanly', () => {
+      const multi = resolvePersonaPresets(
+        ['mentor', 'strategist', 'calm_partner', 'concise', 'mentor'],
+        undefined,
+        t
+      );
+      expect(multi.map((p) => p.id)).toEqual(['mentor', 'strategist', 'calm_partner', 'concise']);
+
+      const fallback = resolvePersonaPresets([], [], t);
+      expect(fallback.map((p) => p.id)).toEqual(['mentor']);
+
+      const unknown = resolvePersonaPresets(['custom_builtin'], [], t);
+      expect(unknown).toEqual([{ id: 'custom_builtin', title: 'custom_builtin', desc: '' }]);
     });
   });
 });

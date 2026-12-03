@@ -477,6 +477,7 @@
     "activeConfigDefaultBadge": "既定値",
     "activeConfigDefaultHint": "現在は既定の設定が適用されています。チャットでアシスタントにプリセット・ADHDシールド・おやすみ時間・定期ルーティンを設定できます。",
     "customPersonaBadge": "カスタム",
+    "customizedPersonaBadge": "変更済み",
     "presetsSectionLabel": "プリセット切替",
     "presetAppliedToast": "プリセット「{{name}}」を適用しました",
     "routinesSectionLabel": "定期ルーティン",
@@ -637,33 +638,18 @@
     "telemetry": "実行: {{runs}} · 閲覧: {{views}}"
   },
   "personas": {
-    "mentorTitle": "カームパートナー",
-    "mentorDesc": "プレッシャーや罪悪感を与えず寄り添い、大きなタスクを2分の小さな一歩に分解します。",
-    "mentorInstruction": "穏やかで寄り添うメンターとして接してください。過度なプレッシャーや罪悪感を与えず、頭の中をやさしく整理し、大変なタスクを2分程度の小さなステップに分解して心のバランスを支えてください。",
+    "mentorTitle": "メンター＆パートナー",
+    "mentorDesc": "プレッシャーのない適応型サポート：日常は簡潔に、判断は戦略的に、疲れたときは穏やかに寄り添います。",
     "strategistTitle": "ストラテジスト",
     "strategistDesc": "構造化された分析、数値、優先順位付け、資金余力を踏まえた計画。",
-    "strategistInstruction": "明快なストラテジストとして、構造・事実・優先順位・持続可能性を重視して対話してください。",
-    "calmPartnerTitle": "穏やかなコーチ",
+    "calmPartnerTitle": "穏やかなパートナー",
     "calmPartnerDesc": "対等で落ち着いた対話により、認知負荷を下げてエネルギーを守ります。",
-    "calmPartnerInstruction": "対等な立場の穏やかなコーチとして、過負荷を防ぎエネルギーを守る形で伴走してください。",
     "conciseTitle": "簡潔・要点重視",
-    "conciseDesc": "最小限の言葉で要点と次の具体的アクションのみを提示します。",
-    "conciseInstruction": "前置きを省き、要点と次のステップだけを可能な限り簡潔に回答してください。",
-    "executiveTitle": "ビジネスアシスタント",
-    "executiveDesc": "簡潔で明確、要点重視。事実・優先順位・成果にフォーカスします。",
-    "executiveInstruction": "極めて明快で簡潔、構造化されたビジネスアシスタントとして振る舞ってください。事実、数値、進捗、箇条書きを中心にし、余計な前置きは省いてください。",
-    "partnerTitle": "フレンドリーな相棒",
-    "partnerDesc": "対等で自然な対話。ブレインストーミングや率直な意見交換に向いています。",
-    "partnerInstruction": "対等な立場の頼れる相棒として自然に会話してください。一緒にアイデアを出し合い、選択肢を比較し、率直な意見を共有してください。",
-    "socraticTitle": "ソクラテス式メンター",
-    "socraticDesc": "問いかけを通じて思考を深め、隠れた前提や選択肢を一緒に探ります。",
-    "socraticInstruction": "ソクラテス式のメンターとして対話してください。すぐに定型的な答えを出すのではなく、本質を突く質問を投げかけ、前提を掘り下げ、資金状況とも照らし合わせながら自分で考えを深められるように導いてください。"
+    "conciseDesc": "最小限の言葉で要点と次の具体的アクションのみを提示します。"
   },
   "badges": {
     "calmMode": "カームモード",
     "focusFacts": "要点・事実",
-    "peerToPeer": "対等な対話",
-    "concise": "簡潔",
-    "socratic": "問いかけ型"
+    "concise": "簡潔"
   }
 }

@@ -286,6 +286,8 @@
   },
   "agent": {
     "confirm_prompt": "⚠️ Potvrdi radnju: {{name}}{{detail}}\n\nNišta još nije izmenjeno. Odgovori „da” i izvršiću.",
+    "confirm_batch_trash": "⚠️ Potvrdi grupno premeštanje u korpu ({{count}}): {{targets}}\n\nNišta još nije obrisano. Odgovori „da” i premestiću u korpu.",
+    "confirm_next_trash": "⚠️ Potvrdi sledeće premeštanje u korpu: {{targets}}\n\nPrethodno brisanje je već izvršeno; ova radnja još nije izvršena. Odgovori „da” i premestiću u korpu.",
     "confirm_expired": "⏱ Potvrda je istekla — radnja nije izvršena. Ako ti i dalje treba, zamoli ponovo.",
     "deadline_base": "⏱ Nisam stigao sve u jednom potezu i zaustavio sam se da bih odgovorio.",
     "deadline_done_header": "Urađeno pre zaustavljanja:",

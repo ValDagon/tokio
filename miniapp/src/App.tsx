@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Eye,
   EyeOff,
@@ -33,6 +33,7 @@ import type {
   ReaderSkillData,
   UserSettings,
   UiConfig,
+  PersonaPreset,
 } from './types';
 import {
   fetchTasks,
@@ -96,6 +97,7 @@ import {
   getNoteSummary,
   findDocSectionMatches,
   matchesAccountThemePattern,
+  resolvePersonaPresets,
   showAlert,
   showConfirm,
   type TaskDayGroup,
@@ -107,14 +109,6 @@ type TaskFilterOption = 'all' | 'overdue' | 'dated' | 'recurring';
 interface NoteColumnDef {
   id: Note['column'];
   name: string;
-}
-
-interface PersonaPreset {
-  id: string;
-  title: string;
-  desc: string;
-  instruction: string;
-  isCustom?: boolean;
 }
 
 const CALM_MODE_STORAGE_KEY = 'tokio_calm_mode';
@@ -142,45 +136,12 @@ export function App() {
     [t]
   );
 
-  const personaPresets: readonly PersonaPreset[] = React.useMemo(() => {
-    const builtins: PersonaPreset[] = [
-      {
-        id: 'mentor',
-        title: t('personas.mentorTitle'),
-        desc: t('personas.mentorDesc'),
-        instruction: t('personas.mentorInstruction'),
-      },
-      {
-        id: 'strategist',
-        title: t('personas.strategistTitle'),
-        desc: t('personas.strategistDesc'),
-        instruction: t('personas.strategistInstruction'),
-      },
-      {
-        id: 'calm_partner',
-        title: t('personas.calmPartnerTitle'),
-        desc: t('personas.calmPartnerDesc'),
-        instruction: t('personas.calmPartnerInstruction'),
-      },
-      {
-        id: 'concise',
-        title: t('personas.conciseTitle'),
-        desc: t('personas.conciseDesc'),
-        instruction: t('personas.conciseInstruction'),
-      },
-    ];
-    const builtinIds = new Set(builtins.map((b) => b.id));
-    const customList: PersonaPreset[] = (uiConfig.personas ?? [])
-      .filter((p) => !builtinIds.has(p.id))
-      .map((p) => ({
-        id: p.id,
-        title: p.name,
-        desc: p.description,
-        instruction: p.instructions,
-        isCustom: true,
-      }));
-    return [...builtins, ...customList];
-  }, [t, uiConfig.personas]);
+  const personaPresets: readonly PersonaPreset[] = React.useMemo(
+    () => resolvePersonaPresets(uiConfig.builtinPersonas, uiConfig.personas, t),
+    [uiConfig.builtinPersonas, uiConfig.personas, t]
+  );
+
+  const [initialTarget] = useState(() => parseStartParam(readInitialStartParam()));
 
   // Tasks state
   const [tasks, setTasks] = useState<Task[]>([]);
@@ -190,9 +151,13 @@ export function App() {
   const [selectedSubcategory, setSelectedSubcategory] = useState<string | null>(null);
   const [taskSort, setTaskSort] = useState<TaskSortOption>('smart');
   const [taskFilter, setTaskFilter] = useState<TaskFilterOption>('all');
-  const [expandedTasks, setExpandedTasks] = useState<Set<string>>(new Set());
+  const [expandedTasks, setExpandedTasks] = useState<Set<string>>(() =>
+    initialTarget?.taskId ? new Set([initialTarget.taskId]) : new Set()
+  );
   const [lowStimulation, setLowStimulation] = useState<boolean>(() => readStoredCalmMode());
-  const [activeTab, setActiveTab] = useState<'today' | 'tasks' | 'finances' | 'notes' | 'assistant'>('today');
+  const [activeTab, setActiveTab] = useState<'today' | 'tasks' | 'finances' | 'notes' | 'assistant'>(
+    () => initialTarget?.tab ?? 'today'
+  );
 
   // Assistant & Directives state
   const [userSettings, setUserSettings] = useState<UserSettings | null>(null);
@@ -215,8 +180,14 @@ export function App() {
   const [activeReaderNoteId, setActiveReaderNoteId] = useState<string | null>(null);
   const [activeReaderSkill, setActiveReaderSkill] = useState<ReaderSkillData | null>(null);
   const [skillsRefreshKey, setSkillsRefreshKey] = useState(0);
-  const [initialSystemSection, setInitialSystemSection] = useState<SystemSectionId | null>(null);
-  const [showDossierReader, setShowDossierReader] = useState<boolean>(false);
+  const [initialSystemSection] = useState<SystemSectionId | null>(() =>
+    initialTarget?.systemSection && initialTarget.systemSection !== 'trash'
+      ? initialTarget.systemSection
+      : null
+  );
+  const [showDossierReader, setShowDossierReader] = useState<boolean>(() =>
+    Boolean(initialTarget?.openDossier)
+  );
   const [readerFontScale, setReaderFontScale] = useState<ReaderFontScale>(() => {
     if (typeof window !== 'undefined') {
       const saved = localStorage.getItem('ag_reader_font_scale');
@@ -260,7 +231,7 @@ export function App() {
 
   // Finances state
   const [accounts, setAccounts] = useState<Account[]>([]);
-  const [activeBankName, setActiveBankName] = useState<string | null>(null);
+  const [activeBankName, setActiveBankName] = useState<string | null>(() => initialTarget?.bankName ?? null);
   const [finSummary, setFinSummary] = useState<FinanceSummary | null>(null);
   const [runway, setRunway] = useState<RunwayInfo | null>(null);
   const [transactions, setTransactions] = useState<TransactionItem[]>([]);
@@ -268,7 +239,9 @@ export function App() {
   const [budgetModalCategory, setBudgetModalCategory] = useState<string | null>(null);
   const [budgetLimitInput, setBudgetLimitInput] = useState('');
   const [liabilities, setLiabilities] = useState<Liability[]>([]);
-  const [activeLiabilityQueue, setActiveLiabilityQueue] = useState<string | null>(null);
+  const [activeLiabilityQueue, setActiveLiabilityQueue] = useState<string | null>(
+    () => initialTarget?.liabilityQueue ?? null
+  );
 
   // Notes & Diary state
   const [notes, setNotes] = useState<Note[]>([]);
@@ -278,8 +251,12 @@ export function App() {
   const [activeDiaryDate, setActiveDiaryDate] = useState<string | null>(null);
   const [activeDiaryDetail, setActiveDiaryDetail] = useState<DiaryEntryDetail | null>(null);
   const [loadingDiaryDetail, setLoadingDiaryDetail] = useState(false);
-  const [selectedNoteCol, setSelectedNoteCol] = useState<string | null>(null);
-  const [pendingDeepLinkNoteId, setPendingDeepLinkNoteId] = useState<string | null>(null);
+  const [selectedNoteCol, setSelectedNoteCol] = useState<string | null>(() =>
+    initialTarget?.noteId ? null : (initialTarget?.noteCol ?? null)
+  );
+  const [pendingDeepLinkNoteId, setPendingDeepLinkNoteId] = useState<string | null>(
+    () => initialTarget?.noteId ?? null
+  );
   const [newNoteText, setNewNoteText] = useState('');
   const [notesLoading, setNotesLoading] = useState(false);
   const [noteSearch, setNoteSearch] = useState('');
@@ -297,12 +274,17 @@ export function App() {
   const [isSubmittingMed, setIsSubmittingMed] = useState(false);
 
   // Trash state
-  const [showTrashModal, setShowTrashModal] = useState(false);
+  const [showTrashModal, setShowTrashModal] = useState(() => initialTarget?.systemSection === 'trash');
   const [trashData, setTrashData] = useState<TrashData | null>(null);
   const [trashLoading, setTrashLoading] = useState(false);
   const [trashTab, setTrashTab] = useState<'all' | 'tasks' | 'notes'>('all');
   const [isEmptyingTrash, setIsEmptyingTrash] = useState(false);
   const [restoringId, setRestoringId] = useState<string | null>(null);
+
+  const loadInitialDataRef = useRef(loadInitialData);
+  useEffect(() => {
+    loadInitialDataRef.current = loadInitialData;
+  });
 
   // Initialize Telegram WebApp & data
   useEffect(() => {
@@ -352,43 +334,6 @@ export function App() {
     const t1 = setTimeout(configureTelegram, 100);
     const t2 = setTimeout(configureTelegram, 350);
 
-    const initialTarget = parseStartParam(readInitialStartParam());
-    if (initialTarget) {
-      setActiveTab(initialTarget.tab);
-      if (initialTarget.taskId) {
-        const deepLinkTaskId = initialTarget.taskId;
-        setSelectedCategory(null);
-        setSelectedSubcategory(null);
-        setTaskFilter('all');
-        setExpandedTasks(prev => {
-          const next = new Set(prev);
-          next.add(deepLinkTaskId);
-          return next;
-        });
-      }
-      if (initialTarget.liabilityQueue) {
-        setActiveLiabilityQueue(initialTarget.liabilityQueue);
-      }
-      if (initialTarget.bankName) {
-        setActiveBankName(initialTarget.bankName);
-      }
-      if (initialTarget.noteCol) {
-        setSelectedNoteCol(initialTarget.noteCol);
-      }
-      if (initialTarget.noteId) {
-        setSelectedNoteCol(null);
-        setPendingDeepLinkNoteId(initialTarget.noteId);
-      }
-      if (initialTarget.openDossier) {
-        setShowDossierReader(true);
-      }
-      if (initialTarget.systemSection === 'trash') {
-        setShowTrashModal(true);
-      } else if (initialTarget.systemSection) {
-        setInitialSystemSection(initialTarget.systemSection);
-      }
-    }
-
     const wa = window.Telegram?.WebApp;
     if (wa?.onEvent) {
       wa.onEvent('fullscreenChanged', configureTelegram);
@@ -396,7 +341,7 @@ export function App() {
       wa.onEvent('safeAreaChanged', configureTelegram);
     }
 
-    loadInitialData();
+    void loadInitialDataRef.current();
 
     return () => {
       clearTimeout(t1);
@@ -436,14 +381,13 @@ export function App() {
   ]);
 
   // Resolve deep-linked note once notes finish loading
-  useEffect(() => {
-    if (!pendingDeepLinkNoteId || notes.length === 0) return;
+  if (pendingDeepLinkNoteId !== null && notes.length > 0) {
     const match = notes.find(n => String(n.id) === pendingDeepLinkNoteId);
     if (match) {
       setActiveReaderNoteId(match.id);
     }
     setPendingDeepLinkNoteId(null);
-  }, [pendingDeepLinkNoteId, notes]);
+  }
 
   // Wire Telegram BackButton to close open modals & reader sheet
   useEffect(() => {
@@ -2191,6 +2135,7 @@ export function App() {
         <OnboardingModal
           initialSettings={userSettings}
           assistantName={uiConfig.brand.assistantName}
+          builtinPersonas={uiConfig.builtinPersonas}
           triggerHaptic={triggerHaptic}
           onComplete={async (updated) => {
             setUserSettings(updated);

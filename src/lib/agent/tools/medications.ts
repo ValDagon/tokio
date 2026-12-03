@@ -476,27 +476,27 @@ export const medicationTools: Tool[] = [
     name: 'add_medication',
     effect: { kind: 'create' },
     description:
-      'Добавляет лекарство в расписание приёма: название, дозировка, время приёма, инструкция и (опционально) остаток в упаковке.',
+      'Добавить лекарство в расписание (дозировка, время, инструкция, остаток).',
     schema: {
       type: 'object',
       properties: {
-        name: { type: 'string', description: 'Название препарата, например «Витамин D3».' },
-        dosage: { type: 'string', description: 'Дозировка, например «2000 ME» или «1 капсула».' },
+        name: { type: 'string', description: 'Название препарата.' },
+        dosage: { type: 'string', description: 'Дозировка (напр. «2000 ME»).' },
         times: {
           type: 'array',
           items: { type: 'string' },
-          description: 'Времена приёма в формате "HH:MM", например ["09:00", "21:00"].',
+          description: 'Времена "HH:MM".',
         },
-        instructions: { type: 'string', description: 'Инструкция к приёму: «после еды», «натощак».' },
+        instructions: { type: 'string', description: 'Инструкция («после еды»…).' },
         frequency: {
           type: 'string',
           enum: ['daily', 'weekly', 'as_needed'],
-          description: 'Частота приёма.',
+          description: 'Частота.',
         },
-        stock_count: { type: 'integer', description: 'Сколько доз в упаковке (для учёта остатка).' },
+        stock_count: { type: 'integer', description: 'Доз в упаковке.' },
         refill_threshold: {
           type: 'integer',
-          description: 'Порог остатка, при котором пора покупать новую упаковку.',
+          description: 'Порог докупки.',
         },
       },
       required: ['name'],
@@ -507,22 +507,22 @@ export const medicationTools: Tool[] = [
     name: 'log_medication_taken',
     effect: { kind: 'create' },
     description:
-      'Фиксирует приём лекарства или пропуск за сегодня и списывает одну дозу из остатка упаковки.',
+      'Отметить приём или пропуск лекарства за сегодня (списывает 1 дозу).',
     schema: {
       type: 'object',
       properties: {
         medication_name: {
           type: 'string',
-          description: 'Название препарата (или его часть) для поиска.',
+          description: 'Название или фрагмент.',
         },
         status: {
           type: 'string',
           enum: ['taken', 'skipped'],
-          description: 'taken — принял (по умолчанию), skipped — пропустил.',
+          description: 'taken (дефолт) или skipped.',
         },
         scheduled_time: {
           type: 'string',
-          description: 'Время приёма "HH:MM"; по умолчанию — первое время из расписания.',
+          description: 'Время "HH:MM" (дефолт — первое).',
         },
       },
       required: ['medication_name'],
@@ -532,7 +532,7 @@ export const medicationTools: Tool[] = [
   {
     name: 'get_medications_today',
     effect: { kind: 'read' },
-    description: 'Показывает сегодняшнее расписание лекарств и что уже принято, пропущено или ждёт.',
+    description: 'Расписание лекарств на сегодня и статус приёма.',
     schema: { type: 'object', properties: {}, required: [] },
     run: getMedicationsToday,
   },
@@ -540,33 +540,33 @@ export const medicationTools: Tool[] = [
     name: 'update_medication',
     effect: { kind: 'mutate' },
     description:
-      'Обновляет лекарство: дозировку, время приёма, инструкцию, частоту, остаток (точно или пополнением) и статус активности.',
+      'Обновить лекарство (дозировка, время, инструкция, частота, остаток/пополнение, активность).',
     schema: {
       type: 'object',
       properties: {
-        name: { type: 'string', description: 'Название лекарства (или его часть) для поиска.' },
-        dosage: { type: 'string', description: 'Новая дозировка.' },
+        name: { type: 'string', description: 'Название или фрагмент.' },
+        dosage: { type: 'string', description: 'Дозировка.' },
         times: {
           type: 'array',
           items: { type: 'string' },
-          description: 'Новое расписание приёма в формате "HH:MM".',
+          description: 'Времена "HH:MM".',
         },
-        instructions: { type: 'string', description: 'Новая инструкция к приёму.' },
+        instructions: { type: 'string', description: 'Инструкция.' },
         frequency: {
           type: 'string',
           enum: ['daily', 'weekly', 'as_needed'],
-          description: 'Новая частота приёма.',
+          description: 'Частота.',
         },
-        stock_count: { type: 'integer', description: 'Установить точный остаток доз в упаковке.' },
+        stock_count: { type: 'integer', description: 'Точный остаток доз.' },
         refill_pills: {
           type: 'integer',
-          description: 'Сколько доз докупили — прибавится к текущему остатку.',
+          description: 'Докуплено доз (+ к остатку).',
         },
         refill_threshold: {
           type: 'integer',
-          description: 'Новый порог остатка, при котором пора пополнить запас (≥ 0).',
+          description: 'Порог пополнения (>= 0).',
         },
-        is_active: { type: 'boolean', description: 'true — принимать, false — поставить на паузу.' },
+        is_active: { type: 'boolean', description: 'true — активно, false — пауза.' },
       },
       required: ['name'],
     },
@@ -575,11 +575,11 @@ export const medicationTools: Tool[] = [
   {
     name: 'delete_medication',
     effect: { kind: 'destroy' },
-    description: 'Удаляет лекарство из аптечки (история приёмов при этом сохраняется).',
+    description: 'Безвозвратно удалить лекарство (история приёмов сохраняется).',
     schema: {
       type: 'object',
       properties: {
-        name: { type: 'string', description: 'Название лекарства (или его часть) для удаления.' },
+        name: { type: 'string', description: 'Название или фрагмент.' },
       },
       required: ['name'],
     },

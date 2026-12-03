@@ -23,29 +23,39 @@
 //   node scripts/verify-deploy.mjs --url https://<your-app>.tgcloud.ai --snapshot .tgcloud/remote/lib/secrets.js
 //
 // Options:
-//   --url <base>       Base URL of the deployed app (required).
-//   --snapshot <path>  Deployed `lib/secrets.js` from the cloud snapshot.
-//                      Omit to skip check 1 (local runs without `tgcloud fetch`).
-//   --attempts <n>     Attempts per HTTP check, default 3 (deploy propagation).
-//   --timeout <ms>     Per-request timeout, default 15000.
+//   --url <base>           Base URL of the deployed app (required).
+//   --snapshot <path>      Deployed `lib/secrets.js` from the cloud snapshot.
+//                          Omit to skip check 1 (local runs without `tgcloud fetch`).
+//   --require-master-key   Also fail when MASTER_KEY is missing or empty.
+//   --state <path>         Optional `.tgcloud/state.json` to read `last_known_revision`.
+//   --summary-file <path>  Optional file (e.g. `$GITHUB_STEP_SUMMARY`) to append summary.
+//   --attempts <n>         Attempts per HTTP check, default 3 (deploy propagation).
+//   --timeout <ms>         Per-request timeout, default 15000.
 //
 // Exit code: 0 — every requested check passed; 1 — a check failed; 2 — bad usage.
-import { readFileSync } from 'node:fs';
+import { appendFileSync, readFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 
 const STUB_MARKER = 'Auto-generated fallback stub';
 const ADMIN_IDS_ASSIGNMENT = /(?:export\s+)?(?:const|let|var)\s+ADMIN_IDS\s*(?::\s*number\[\])?\s*=\s*\[([\s\S]*?)\]/;
 const GEMINI_KEY_ASSIGNMENT = /(?:export\s+)?(?:const|let|var)\s+GEMINI_API_KEY\s*(?::\s*string)?\s*=\s*(['"])([\s\S]*?)\1/;
+const MASTER_KEY_ASSIGNMENT = /(?:export\s+)?(?:const|let|var)\s+MASTER_KEY\s*(?::\s*string)?\s*=\s*(['"])([\s\S]*?)\1/;
 
 function parseArgs(argv) {
-  const options = { attempts: 3, timeout: 15000 };
-  const known = new Set(['--url', '--snapshot', '--attempts', '--timeout']);
+  const options = { attempts: 3, timeout: 15000, requireMasterKey: false };
+  const valueFlags = new Set(['--url', '--snapshot', '--attempts', '--timeout', '--state', '--summary-file']);
   for (let i = 0; i < argv.length; i += 1) {
     const flag = argv[i];
     if (flag === '--help' || flag === '-h') return { help: true };
-    if (!known.has(flag)) throw new Error(`unknown option: ${flag}`);
+    if (flag === '--require-master-key') {
+      options.requireMasterKey = true;
+      continue;
+    }
+    if (!valueFlags.has(flag)) throw new Error(`unknown option: ${flag}`);
     const value = argv[i + 1];
     if (value === undefined || value.startsWith('--')) throw new Error(`missing value for ${flag}`);
-    options[flag.slice(2)] = value;
+    const key = flag === '--summary-file' ? 'summaryFile' : flag.slice(2);
+    options[key] = value;
     i += 1;
   }
   for (const name of ['attempts', 'timeout']) {
@@ -90,10 +100,62 @@ async function request(url, init, timeout) {
 }
 
 /**
+ * Pure inspection of a deployed `lib/secrets.js` snapshot.
+ * Never returns or logs secret values.
+ */
+export function inspectSecretsSnapshot(text, { requireMasterKey = false } = {}) {
+  const passed = [];
+  const checkFailures = [];
+
+  if (text.includes(STUB_MARKER)) {
+    checkFailures.push({
+      message: 'deployed tgcloud/lib/secrets.js is the build stub',
+      hint: 'run "npx tgcloud fetch" and restore the real module — see deploy.yml "Restore deployment secrets module"',
+    });
+    return { ok: false, passed, failures: checkFailures };
+  }
+
+  const adminMatch = text.match(ADMIN_IDS_ASSIGNMENT);
+  const adminIds = adminMatch ? adminMatch[1].split(',').map((entry) => entry.trim()).filter(Boolean) : [];
+  const numericIds = adminIds.filter((entry) => /^\d+$/.test(entry));
+  if (!adminMatch) checkFailures.push({ message: 'deployed tgcloud/lib/secrets.js has no ADMIN_IDS assignment' });
+  else if (numericIds.length === 0) checkFailures.push({ message: 'deployed ADMIN_IDS is empty', hint: 'a deployed instance with no admin cannot answer anyone' });
+  else passed.push(`ADMIN_IDS present (${numericIds.length} numeric entr${numericIds.length === 1 ? 'y' : 'ies'}, values hidden)`);
+
+  const keyMatch = text.match(GEMINI_KEY_ASSIGNMENT);
+  if (!keyMatch) checkFailures.push({ message: 'deployed tgcloud/lib/secrets.js has no GEMINI_API_KEY assignment' });
+  else if (keyMatch[2].trim().length === 0) checkFailures.push({ message: 'deployed GEMINI_API_KEY is empty', hint: 'the agent cannot answer without a model key' });
+  else passed.push('GEMINI_API_KEY present (value hidden)');
+
+  if (requireMasterKey) {
+    const masterMatch = text.match(MASTER_KEY_ASSIGNMENT);
+    if (!masterMatch) checkFailures.push({ message: 'deployed tgcloud/lib/secrets.js has no MASTER_KEY assignment' });
+    else if (masterMatch[2].trim().length === 0) checkFailures.push({ message: 'deployed MASTER_KEY is empty', hint: 'BYOK encryption requires a non-empty MASTER_KEY' });
+    else passed.push('MASTER_KEY present (value hidden)');
+  }
+
+  return { ok: checkFailures.length === 0, passed, failures: checkFailures };
+}
+
+/** Reads `last_known_revision` from `.tgcloud/state.json` if present. */
+export function readRevisionFromState(statePath) {
+  try {
+    const raw = JSON.parse(readFileSync(statePath, 'utf8'));
+    const rev = raw?.last_known_revision;
+    if (typeof rev === 'number' || (typeof rev === 'string' && rev.trim().length > 0)) {
+      return rev;
+    }
+  } catch {
+    // Missing or malformed state file is non-fatal for verification.
+  }
+  return null;
+}
+
+/**
  * Check 1 — the deployed secrets module is real.
  * Reads the cloud snapshot only; values never reach the log.
  */
-function checkSecretsModule(snapshotPath) {
+function checkSecretsModule(snapshotPath, options) {
   let text;
   try {
     text = readFileSync(snapshotPath, 'utf8');
@@ -103,22 +165,9 @@ function checkSecretsModule(snapshotPath) {
     return;
   }
 
-  if (text.includes(STUB_MARKER)) {
-    fail('deployed tgcloud/lib/secrets.js is the build stub', 'run "npx tgcloud fetch" and restore the real module — see deploy.yml "Restore deployment secrets module"');
-    return;
-  }
-
-  const adminMatch = text.match(ADMIN_IDS_ASSIGNMENT);
-  const adminIds = adminMatch ? adminMatch[1].split(',').map((entry) => entry.trim()).filter(Boolean) : [];
-  const numericIds = adminIds.filter((entry) => /^\d+$/.test(entry));
-  if (!adminMatch) fail('deployed tgcloud/lib/secrets.js has no ADMIN_IDS assignment');
-  else if (numericIds.length === 0) fail('deployed ADMIN_IDS is empty', 'a deployed instance with no admin cannot answer anyone');
-  else pass(`ADMIN_IDS present (${numericIds.length} numeric entr${numericIds.length === 1 ? 'y' : 'ies'}, values hidden)`);
-
-  const keyMatch = text.match(GEMINI_KEY_ASSIGNMENT);
-  if (!keyMatch) fail('deployed tgcloud/lib/secrets.js has no GEMINI_API_KEY assignment');
-  else if (keyMatch[2].length === 0) fail('deployed GEMINI_API_KEY is empty', 'the agent cannot answer without a model key');
-  else pass('GEMINI_API_KEY present (value hidden)');
+  const result = inspectSecretsSnapshot(text, { requireMasterKey: options.requireMasterKey });
+  for (const msg of result.passed) pass(msg);
+  for (const item of result.failures) fail(item.message, item.hint);
 }
 
 /** Check 2 — the live host serves the app and still rejects unsigned RPC. */
@@ -178,7 +227,7 @@ async function checkAssets(html, pageUrl, options) {
   }
 }
 
-const USAGE = `usage: node scripts/verify-deploy.mjs --url <base> [--snapshot <path>] [--attempts <n>] [--timeout <ms>]`;
+const USAGE = `usage: node scripts/verify-deploy.mjs --url <base> [--snapshot <path>] [--require-master-key] [--state <path>] [--summary-file <path>] [--attempts <n>] [--timeout <ms>]`;
 
 async function main() {
   let options;
@@ -200,11 +249,27 @@ async function main() {
   }
 
   if (options.snapshot) {
-    checkSecretsModule(options.snapshot);
+    checkSecretsModule(options.snapshot, options);
   } else {
     console.log('skip: no --snapshot given — the deployed secrets module is not checked');
   }
   await checkLiveHost(options.url, options);
+
+  const revision = options.state ? readRevisionFromState(options.state) : null;
+  if (revision !== null) {
+    pass(`deployed revision: ${revision}`);
+  }
+
+  if (options.summaryFile) {
+    const statusLabel = failures.length > 0 ? 'FAIL' : 'PASS';
+    const lines = [
+      `### Deploy Verification: ${statusLabel}`,
+      `- Host: ${options.url}`,
+      ...(revision !== null ? [`- Revision: \`${revision}\``] : []),
+      `- Failures: ${failures.length}`,
+    ];
+    appendFileSync(options.summaryFile, `${lines.join('\n')}\n`);
+  }
 
   if (failures.length > 0) {
     console.error(`\nverify-deploy: ${failures.length} check(s) failed`);
@@ -214,4 +279,6 @@ async function main() {
   return 0;
 }
 
-process.exitCode = await main();
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  process.exitCode = await main();
+}

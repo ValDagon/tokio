@@ -132,6 +132,8 @@ The compiler validates `schemaVersion === 1`, `brand.assistantName`, `features`,
 }
 ```
 
+- `prompts.personaStyles` may declare one or more built-in persona keys (for example, a single unified adaptive `mentor` key or multiple presets as shown above). When an overlay defines `≤ 1` built-in persona and the user has no custom personas, the Mini App hides the persona selector grid automatically; `manage_personas` still allows viewing and editing personas from chat.
+
 ### Prompt Template Variables
 
 Prompt Markdown files support `{{var}}` interpolation via `getOverlayPrompt(locale, section, vars)`:
@@ -199,7 +201,9 @@ is the single, explicit way to open it:
 - `setOverlayOverride(patch: OverlayOverride | null): void` / `resetOverlayOverride(): void` — in-memory deep-merge overrides for deterministic unit tests.
 - `getAssistantName(locale?: OverlayLocaleCode): string` — returns localized or default assistant name.
 - `getOverlayPrompt(locale, section, vars?): string` — returns interpolated prompt Markdown.
-- `getPersonaStyleText(style, locale?): string | null` — resolves a persona style key (`mentor`, `strategist`, `calm_partner`, `concise`) or returns `null` for free-text styles.
+- `getBuiltinPersonaIds(manifest?: OverlayManifest): string[]` — returns the trimmed built-in persona style keys declared in `prompts.personaStyles` (falls back to `['mentor']` when empty).
+- `getDefaultPersonaStyle(): string` — returns `'mentor'` if declared in `prompts.personaStyles`, otherwise the first built-in key.
+- `getPersonaStyleText(style, locale?): string | null` — resolves a built-in persona style key declared in `prompts.personaStyles` (e.g. `mentor`, `strategist`, `calm_partner`, `concise`) or returns `null` for free-text styles.
 - `getOverlaySkills(): readonly OverlaySkill[]` — returns built-in Markdown skills compiled from `overlay/skills/*.md`.
 - `findOverlaySkill(idOrName: string): OverlaySkill | null` — resolves a built-in skill by kebab-case `id` or `name` (case-insensitive).
 - `getDemoSeed(locale?: OverlayLocaleCode): DemoSeedLocale` — returns localized demo seed data compiled from `example/seed/demo.json`.

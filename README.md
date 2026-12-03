@@ -8,7 +8,7 @@
 [![SQLite](https://img.shields.io/badge/SQLite-24%20Tables-003B57.svg)](src/lib/db/tables.ts)
 [![Mini App](https://img.shields.io/badge/Mini%20App-React%2019-61DAFB.svg)](miniapp/)
 [![Locales](https://img.shields.io/badge/i18n-EN%20%7C%20RU%20%7C%20SR%20%7C%20JA-informational.svg)](locales/)
-[![Tests](https://img.shields.io/badge/tests-2179%20%2B%2057%20passed-brightgreen.svg)](tests/)
+[![Tests](https://img.shields.io/badge/tests-2195%20%2B%2062%20passed-brightgreen.svg)](tests/)
 
 **Tokio** is an open-source personal AI assistant core engineered natively for **Telegram Serverless** (`tgcloud.ai`). It runs inside V8 isolates on an embedded 24-table SQLite database, ships a 5-tab **React 19 Telegram Mini App**, supports **4 languages out of the box** (`EN`, `RU`, `SR-Latn`, `JA`), and separates reusable core mechanics from instance personality through **declarative Level 1 Overlays**.
 
@@ -82,8 +82,12 @@ Without creating any private files, Tokio compiles [`example/overlay/`](example/
 ```bash
 npm run check:leaks
 npm run typecheck
-npm test
+npm test               # Layer 1 deterministic Vitest suite
 npm run build
+
+# Optional Layer 2 AI Evals (live runAgent() + :memory: SQLite; separate from deploy gates)
+npm run eval:dry       # Offline structural check
+npm run eval           # Live LLM evaluation suite (requires API key)
 
 cd miniapp
 npm run lint

@@ -8,7 +8,7 @@
 [![SQLite](https://img.shields.io/badge/SQLite-24%20Tables-003B57.svg)](src/lib/db/tables.ts)
 [![Mini App](https://img.shields.io/badge/Mini%20App-React%2019-61DAFB.svg)](miniapp/)
 [![Locales](https://img.shields.io/badge/i18n-EN%20%7C%20RU%20%7C%20SR%20%7C%20JA-informational.svg)](locales/)
-[![Tests](https://img.shields.io/badge/tests-2179%20%2B%2057%20passed-brightgreen.svg)](tests/)
+[![Tests](https://img.shields.io/badge/tests-2195%20%2B%2062%20passed-brightgreen.svg)](tests/)
 
 **Tokio** — открытое ядро персонального ИИ-ассистента, созданное специально под **Telegram Serverless** (`tgcloud.ai`). Бот работает внутри V8-изолятов поверх встроенной базы SQLite из 24 таблиц, поставляется с **Telegram Mini App на React 19** (5 вкладок), поддерживает **4 языка из коробки** (`EN`, `RU`, `SR-Latn`, `JA`) и отделяет нейтральные механизмы ядра от персональных настроек с помощью **декларативных оверлеев Уровня 1**.
 
@@ -82,8 +82,12 @@ npm install
 ```bash
 npm run check:leaks
 npm run typecheck
-npm test
+npm test               # Детерминированные тесты Уровня 1 (Vitest)
 npm run build
+
+# Опциональные AI Evals Уровня 2 (живой runAgent() + :memory: SQLite; вне деплой-гейтов)
+npm run eval:dry       # Офлайн-проверка структуры кейсов
+npm run eval           # Живой прогон с LLM (требуется API-ключ)
 
 cd miniapp
 npm run lint

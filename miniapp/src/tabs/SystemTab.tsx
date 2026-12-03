@@ -51,6 +51,7 @@ import type {
   DocSearchResult,
   ReaderSkillData,
   CustomRoutineItem,
+  PersonaPreset,
 } from '../types';
 import {
   saveByokKey,
@@ -74,13 +75,7 @@ import { findDocSectionMatches, stripMarkdownInline } from '../utils';
 
 export type SystemSectionId = 'directives' | 'skills' | 'diagnostics' | 'meds' | 'dossier' | 'docs';
 
-export interface PersonaPreset {
-  id: string;
-  title: string;
-  desc: string;
-  instruction: string;
-  isCustom?: boolean;
-}
+export type { PersonaPreset } from '../types';
 
 export interface SystemTabProps {
   personaPresets: readonly PersonaPreset[];
@@ -195,13 +190,13 @@ function bindNativeSwitchAttr(el: HTMLInputElement | null): void {
 
 function getPresetBadge(preset: PersonaPreset, t: (key: string) => string): string {
   if (preset.isCustom) return t('system.customPersonaBadge');
+  if (preset.isCustomized) return t('system.customizedPersonaBadge');
   switch (preset.id) {
     case 'mentor':
+    case 'calm_partner':
       return t('badges.calmMode');
     case 'strategist':
       return t('badges.focusFacts');
-    case 'calm_partner':
-      return t('badges.peerToPeer');
     case 'concise':
       return t('badges.concise');
     default:
@@ -1441,44 +1436,46 @@ export const SystemTab: React.FC<SystemTabProps> = ({
               />
             </div>
 
-            {/* Persona Presets Grid */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 4 }}>
-              <label style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>
-                {t('system.personaStyleLabel')}
-              </label>
-              <div className="persona-presets-grid">
-                {personaPresets.map((preset) => {
-                  const isActive = personaStyle === preset.id;
-                  const cleanTitle = preset.title.replace(/^[^\p{L}\p{N}]+\s*/u, '');
-                  const badge = getPresetBadge(preset, t);
-                  return (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      className={`persona-preset-btn ${isActive ? 'active' : ''}`}
-                      onClick={() => {
-                        triggerHaptic('light');
-                        setPersonaStyle(preset.id);
-                      }}
-                    >
-                      <div className="persona-preset-header">
-                        <div className="preset-title">
-                          {getPresetIcon(preset.id)}
-                          <span>{cleanTitle}</span>
+            {/* Persona Presets Grid (shown only when >1 persona is available) */}
+            {personaPresets.length > 1 && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 4 }}>
+                <label style={{ fontSize: 13, fontWeight: 600, color: 'var(--text-primary)' }}>
+                  {t('system.personaStyleLabel')}
+                </label>
+                <div className="persona-presets-grid">
+                  {personaPresets.map((preset) => {
+                    const isActive = personaStyle === preset.id;
+                    const cleanTitle = preset.title.replace(/^[^\p{L}\p{N}]+\s*/u, '');
+                    const badge = getPresetBadge(preset, t);
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        className={`persona-preset-btn ${isActive ? 'active' : ''}`}
+                        onClick={() => {
+                          triggerHaptic('light');
+                          setPersonaStyle(preset.id);
+                        }}
+                      >
+                        <div className="persona-preset-header">
+                          <div className="preset-title">
+                            {getPresetIcon(preset.id)}
+                            <span>{cleanTitle}</span>
+                          </div>
+                          {isActive && (
+                            <span className="preset-active-check" title={t('system.selectedTitle')}>
+                              <Check size={10} strokeWidth={2.75} />
+                            </span>
+                          )}
                         </div>
-                        {isActive && (
-                          <span className="preset-active-check" title={t('system.selectedTitle')}>
-                            <Check size={10} strokeWidth={2.75} />
-                          </span>
-                        )}
-                      </div>
-                      {badge && <span className="preset-tag-badge">{badge}</span>}
-                      <div className="preset-desc">{preset.desc}</div>
-                    </button>
-                  );
-                })}
+                        {badge && <span className="preset-tag-badge">{badge}</span>}
+                        <div className="preset-desc">{preset.desc}</div>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
-            </div>
+            )}
 
             {/* Custom Instructions Textarea */}
             <label

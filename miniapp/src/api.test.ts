@@ -206,6 +206,7 @@ describe('Wave 3 UI config and settings endpoints', () => {
           accountThemes: [{ pattern: 'Main Card', theme: 'primary', shortName: 'Main', roleLabel: 'Daily' }],
         },
         adhd: { focusLimit: 2, staleAfterDays: 5, overloadShieldEnabled: false },
+        builtinPersonas: [' mentor ', '', 'strategist'],
         personas: [{ id: 'coach', name: 'Coach', description: 'Calm coach', instructions: 'Be gentle.' }],
         summary: { activeRoutinesCount: 2, totalRoutinesCount: 3, presetsCount: 1 },
       });
@@ -219,14 +220,45 @@ describe('Wave 3 UI config and settings endpoints', () => {
     expect(cfg.finance.defaultAccountByCurrency).toEqual({ EUR: 'Main Card' });
     expect(cfg.miniapp.tabs).toEqual(['finances', 'today', 'system']);
     expect(cfg.adhd).toEqual({ focusLimit: 2, staleAfterDays: 5, overloadShieldEnabled: false });
+    expect(cfg.builtinPersonas).toEqual(['mentor', 'strategist']);
     expect(cfg.personas).toHaveLength(1);
     expect(cfg.summary).toEqual({ activeRoutinesCount: 2, totalRoutinesCount: 3, presetsCount: 1 });
   });
 
-  it('fetchUiConfig falls back to DEFAULT_UI_CONFIG when RPC fails', async () => {
+  it('fetchUiConfig falls back to DEFAULT_UI_CONFIG.builtinPersonas when missing or empty', async () => {
+    rpcImpl = (_endpoint, _params, cb) => {
+      cb(null, {
+        brand: { assistantName: 'Nova' },
+        builtinPersonas: ['  ', ''],
+      });
+    };
+
     const { fetchUiConfig, DEFAULT_UI_CONFIG } = await import('./api');
-    const cfg = await fetchUiConfig();
-    expect(cfg).toEqual(DEFAULT_UI_CONFIG);
+    const cfgEmpty = await fetchUiConfig();
+    expect(cfgEmpty.builtinPersonas).toEqual(DEFAULT_UI_CONFIG.builtinPersonas);
+
+    rpcImpl = (_endpoint, _params, cb) => {
+      cb(null, { brand: { assistantName: 'Nova' } });
+    };
+    const cfgMissing = await fetchUiConfig();
+    expect(cfgMissing.builtinPersonas).toEqual(DEFAULT_UI_CONFIG.builtinPersonas);
+  });
+
+  it('fetchUiConfig falls back to DEFAULT_UI_CONFIG when RPC fails', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchSpy = vi.fn().mockRejectedValue(new Error('network unavailable'));
+      Object.defineProperty(globalThis, 'fetch', { value: fetchSpy, configurable: true });
+
+      const { fetchUiConfig, DEFAULT_UI_CONFIG } = await import('./api');
+      const cfgPromise = fetchUiConfig();
+      await vi.runAllTimersAsync();
+      const cfg = await cfgPromise;
+      expect(cfg).toEqual(DEFAULT_UI_CONFIG);
+      expect(fetchSpy).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('calls routine toggle, preset apply, reset, and rollback RPC routes with write guard', async () => {

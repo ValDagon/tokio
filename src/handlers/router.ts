@@ -152,7 +152,7 @@ import {
 import { getConfig } from '../lib/config';
 import { getUser, updateUser } from '../lib/dal/users';
 import { getAllKeyboardLabels, normalizeLocale, SUPPORTED_LOCALES, t, type LocaleCode } from '../lib/i18n';
-import { getAssistantName, getOverlay, getOverlaySkills } from '../lib/overlay';
+import { getAssistantName, getDefaultPersonaStyle, getOverlay, getOverlaySkills } from '../lib/overlay';
 import { deferReplyNotice, endReplyTurn } from '../lib/reply_turn';
 import { checkSpendLimit, SPEND_LIMIT_EXCEEDED_MESSAGE } from '../lib/billing';
 import { decryptByok, encryptByok, hasSecureRandom, looksLikeApiKey } from '../lib/crypto';
@@ -1218,7 +1218,7 @@ async function renderSkillsOverview(
     getChapter(userId, CUSTOM_INSTRUCTIONS_SLUG),
   ]);
   const directives = splitDirectives(chapter?.content ?? '');
-  const style = directives.style || 'mentor';
+  const style = directives.style || getDefaultPersonaStyle();
   const rulesCount = listRuleLines(directives.instructions).length;
 
   const footer = t(locale, 'skills.agentHint');

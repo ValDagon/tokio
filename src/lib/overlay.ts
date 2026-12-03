@@ -277,7 +277,22 @@ export function getOverlayPrompt(
   });
 }
 
-/** Resolves a known persona style key (`mentor`, `strategist`, `calm_partner`, `concise`) for a locale. */
+/** Returns the list of built-in persona style keys declared in the active (or provided) overlay manifest. */
+export function getBuiltinPersonaIds(manifest?: OverlayManifest): string[] {
+  const styles = (manifest ?? getOverlay().manifest).prompts.personaStyles ?? {};
+  const ids = Object.keys(styles)
+    .map((key) => key.trim())
+    .filter(Boolean);
+  return ids.length > 0 ? ids : ['mentor'];
+}
+
+/** Returns the default built-in persona style key (`mentor` if present, otherwise the first built-in key). */
+export function getDefaultPersonaStyle(): string {
+  const ids = getBuiltinPersonaIds();
+  return ids.includes('mentor') ? 'mentor' : ids[0]!;
+}
+
+/** Resolves a built-in persona style key declared in the active overlay manifest for a locale. */
 export function getPersonaStyleText(
   style: string,
   locale?: OverlayLocaleCode,

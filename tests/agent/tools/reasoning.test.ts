@@ -31,6 +31,8 @@ import { createNote } from '../../../src/lib/dal/notes';
 import { createTask, ensureSystemCategories, findCategoryByName } from '../../../src/lib/dal/tasks';
 import { ensureUser, updateUser } from '../../../src/lib/dal/users';
 import { addItem, buildSkillSpec, getItem, skillUsage } from '../../../src/lib/evolution';
+import { getBuiltinPersonaIds } from '../../../src/lib/overlay';
+import { saveUserPrefs } from '../../../src/lib/prefs';
 import { formatMoney } from '../../../src/lib/utils';
 
 const USER_A = 1;
@@ -580,24 +582,59 @@ describe('synthesize_life_context', () => {
 // update_custom_directives
 // ---------------------------------------------------------------------------
 
+async function ensureSecondaryStyle(
+  userId: number,
+  preferredId: string = 'concise',
+  altId: string = 'strategist',
+): Promise<{ primary: string; secondary: string; tertiary: string }> {
+  const builtin = getBuiltinPersonaIds();
+  const primary = builtin.includes('mentor') ? 'mentor' : builtin[0]!;
+  if (builtin.length >= 3) {
+    const others = builtin.filter((id) => id !== primary);
+    return { primary, secondary: others[0]!, tertiary: others[1]! };
+  }
+  await saveUserPrefs(userId, {
+    brain: {
+      customPersonas: {
+        [preferredId]: {
+          id: preferredId,
+          name: preferredId,
+          description: 'Secondary test style',
+          instructions: 'Be concise.',
+          updatedAt: NOW.toISOString(),
+        },
+        [altId]: {
+          id: altId,
+          name: altId,
+          description: 'Tertiary test style',
+          instructions: 'Think strategically.',
+          updatedAt: NOW.toISOString(),
+        },
+      },
+    },
+  });
+  return { primary, secondary: preferredId, tertiary: altId };
+}
+
 describe('update_custom_directives', () => {
   it('создаёт запиненную главу директив с хвостом стиля', async () => {
+    const { secondary } = await ensureSecondaryStyle(USER_A);
     const outcome = await run('update_custom_directives', {
       instructions: 'Будь краток',
-      persona_style: 'concise',
+      persona_style: secondary,
     });
 
     expect(outcome.ok).toBe(true);
     expect(outcome.content).toContain('✨ Системный промпт и правила поведения обновлены:');
     expect(outcome.content).toContain('«Будь краток»');
-    expect(outcome.data).toEqual({ slug: '07_custom_instructions', style: 'concise' });
+    expect(outcome.data).toEqual({ slug: '07_custom_instructions', style: secondary });
     expect(CUSTOM_INSTRUCTIONS_SLUG).toBe('07_custom_instructions');
 
     const chapter = await getChapter(USER_A, CUSTOM_INSTRUCTIONS_SLUG);
     if (!chapter) throw new Error('глава директив не создана');
     expect(chapter.title).toBe('Персональные директивы');
     expect(chapter.isPinned).toBe(true);
-    expect(chapter.content).toBe('Будь краток\n\nСтиль общения: concise');
+    expect(chapter.content).toBe(`Будь краток\n\nСтиль общения: ${secondary}`);
 
     expect((await listChapters(USER_A)).map((item) => item.slug)).toEqual([
       '07_custom_instructions',
@@ -605,31 +642,32 @@ describe('update_custom_directives', () => {
   });
 
   it('повторный патч переписывает только хвост стиля и не теряет инструкции', async () => {
+    const { secondary, tertiary } = await ensureSecondaryStyle(USER_A);
     // В самих инструкциях тоже есть маркер стиля — разбор обязан брать последний.
     const instructions = 'Правило:\nСтиль общения: кратко';
     const first = await run('update_custom_directives', {
       instructions,
-      persona_style: 'concise',
+      persona_style: secondary,
     });
     expect(first.ok).toBe(true);
 
     const second = await run('update_custom_directives', {
       instructions,
-      persona_style: 'strategist',
+      persona_style: tertiary,
     });
     expect(second.ok).toBe(true);
-    expect(second.data).toEqual({ slug: '07_custom_instructions', style: 'strategist' });
+    expect(second.data).toEqual({ slug: '07_custom_instructions', style: tertiary });
 
     const chapter = await getChapter(USER_A, CUSTOM_INSTRUCTIONS_SLUG);
     if (!chapter) throw new Error('глава директив не создана');
-    expect(chapter.content).toBe(`${instructions}\n\nСтиль общения: strategist`);
+    expect(chapter.content).toBe(`${instructions}\n\nСтиль общения: ${tertiary}`);
 
     const read = await run('get_custom_directives', {});
     expect(read.ok).toBe(true);
     expect(read.content).toBe(
-      `🎯 Текущие системные директивы (стиль: strategist):\n«${instructions}»`,
+      `🎯 Текущие системные директивы (стиль: ${tertiary}):\n«${instructions}»`,
     );
-    expect(read.data).toEqual({ style: 'strategist', instructions });
+    expect(read.data).toEqual({ style: tertiary, instructions });
   });
 
   it('неизвестный стиль — ok:false со списком доступных и без записи главы', async () => {
@@ -640,7 +678,7 @@ describe('update_custom_directives', () => {
 
     expect(outcome.ok).toBe(false);
     expect(outcome.content).toBe(
-      'Неизвестный стиль «pirate». Доступные: mentor, strategist, calm_partner, concise.',
+      `Неизвестный стиль «pirate». Доступные: ${getBuiltinPersonaIds().join(', ')}.`,
     );
     expect(await getChapter(USER_A, CUSTOM_INSTRUCTIONS_SLUG)).toBeNull();
   });
@@ -684,17 +722,18 @@ describe('get_custom_directives', () => {
   });
 
   it('после апдейта печатает инструкции и стиль', async () => {
+    const { secondary } = await ensureSecondaryStyle(USER_A);
     await run('update_custom_directives', {
       instructions: 'Будь краток',
-      persona_style: 'concise',
+      persona_style: secondary,
     });
 
     const outcome = await run('get_custom_directives', {});
     expect(outcome.ok).toBe(true);
     expect(outcome.content).toBe(
-      '🎯 Текущие системные директивы (стиль: concise):\n«Будь краток»',
+      `🎯 Текущие системные директивы (стиль: ${secondary}):\n«Будь краток»`,
     );
-    expect(outcome.data).toEqual({ style: 'concise', instructions: 'Будь краток' });
+    expect(outcome.data).toEqual({ style: secondary, instructions: 'Будь краток' });
   });
 
   it('неизвестный стиль в контенте главы парсится как mentor', async () => {
@@ -713,9 +752,11 @@ describe('get_custom_directives', () => {
   });
 
   it('директивы другого пользователя не видны', async () => {
+    await ensureUser(USER_B, 'Пользователь Б');
+    const { secondary } = await ensureSecondaryStyle(USER_B, 'calm_partner', 'strategist');
     await run('update_custom_directives', {
       instructions: 'Только для Б',
-      persona_style: 'calm_partner',
+      persona_style: secondary,
     }, contextFor(USER_B));
 
     const outcome = await run('get_custom_directives', {}, contextFor(USER_A));

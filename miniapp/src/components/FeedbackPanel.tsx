@@ -25,6 +25,19 @@ interface FeedbackItem {
 
 const MAX_TEXT = 4000;
 
+async function fetchFeedbackItems(all: boolean): Promise<FeedbackItem[] | null> {
+  try {
+    const res = await request<{ items: FeedbackItem[] }>('/api/feedback', {
+      method: all ? 'POST' : 'GET',
+      body: all ? { action: 'list', all: true } : undefined,
+    });
+    return res.items ?? [];
+  } catch {
+    // list is non-critical: form remains available
+    return null;
+  }
+}
+
 export const FeedbackPanel: React.FC<{ isAdmin?: boolean }> = ({ isAdmin = false }) => {
   const { t } = useI18n();
   const [kind, setKind] = useState<FeedbackKind>('feedback');
@@ -48,22 +61,27 @@ export const FeedbackPanel: React.FC<{ isAdmin?: boolean }> = ({ isAdmin = false
   ];
 
   const loadList = useCallback(async (all: boolean) => {
-    try {
-      const res = await request<{ items: FeedbackItem[] }>('/api/feedback', {
-        method: all ? 'POST' : 'GET',
-        body: all ? { action: 'list', all: true } : undefined,
-      });
-      setItems(res.items ?? []);
-    } catch {
-      // list is non-critical: form remains available
-    } finally {
-      setLoadingList(false);
+    const next = await fetchFeedbackItems(all);
+    if (next !== null) {
+      setItems(next);
     }
+    setLoadingList(false);
   }, []);
 
   useEffect(() => {
-    void loadList(false);
-  }, [loadList]);
+    let cancelled = false;
+    void (async () => {
+      const next = await fetchFeedbackItems(false);
+      if (cancelled) return;
+      if (next !== null) {
+        setItems(next);
+      }
+      setLoadingList(false);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const submit = useCallback(async () => {
     if (!text.trim() || sending) return;

@@ -2539,18 +2539,18 @@ export const financeTools: Tool[] = [
     name: 'add_expense',
     effect: { kind: 'create' },
     description:
-      'Записать расход: сумма, валюта, счёт и категория. Если счёт не указан — берётся основной.',
+      'Записать расход (положительная сумма, валюта, счёт, категория; дефолт счёта — основной).',
     schema: {
       type: 'object',
       properties: {
-        amount: { type: 'string', description: 'Сумма расхода, например "12,50".' },
-        currency: { type: 'string', description: 'Валюта (по умолчанию — валюта счёта).' },
-        account_name: { type: 'string', description: 'Название счёта списания.' },
+        amount: { type: 'string', description: 'Сумма > 0, напр. "12,50".' },
+        currency: { type: 'string', description: 'Валюта (дефолт — счёта).' },
+        account_name: { type: 'string', description: 'Счёт списания.' },
         category_name: {
           type: 'string',
-          description: 'Категория расхода (по умолчанию «Разное»).',
+          description: 'Категория (дефолт «Разное»).',
         },
-        description: { type: 'string', description: 'Комментарий к расходу.' },
+        description: { type: 'string', description: 'Комментарий.' },
       },
       required: ['amount'],
     },
@@ -2559,15 +2559,15 @@ export const financeTools: Tool[] = [
   {
     name: 'add_income',
     effect: { kind: 'create' },
-    description: 'Записать доход: сумма, валюта, счёт и (опционально) категория.',
+    description: 'Записать доход (положительная сумма, валюта, счёт, опц. категория).',
     schema: {
       type: 'object',
       properties: {
-        amount: { type: 'string', description: 'Сумма дохода, например "1000".' },
-        currency: { type: 'string', description: 'Валюта (по умолчанию — валюта счёта).' },
-        account_name: { type: 'string', description: 'Название счёта зачисления.' },
-        category_name: { type: 'string', description: 'Категория дохода.' },
-        description: { type: 'string', description: 'Комментарий к доходу.' },
+        amount: { type: 'string', description: 'Сумма > 0, напр. "1000".' },
+        currency: { type: 'string', description: 'Валюта (дефолт — счёта).' },
+        account_name: { type: 'string', description: 'Счёт зачисления.' },
+        category_name: { type: 'string', description: 'Категория.' },
+        description: { type: 'string', description: 'Комментарий.' },
       },
       required: ['amount'],
     },
@@ -2576,19 +2576,18 @@ export const financeTools: Tool[] = [
   {
     name: 'add_transfer',
     effect: { kind: 'create' },
-    description: 'Перевести деньги между своими счетами (в одной валюте).',
+    description: 'Перевести между своими счетами в одной валюте.',
     schema: {
       type: 'object',
       properties: {
-        amount: { type: 'string', description: 'Сумма перевода.' },
-        from_account: { type: 'string', description: 'Счёт, откуда переводим.' },
-        to_account: { type: 'string', description: 'Счёт, куда переводим.' },
-        currency: { type: 'string', description: 'Валюта перевода.' },
-        description: { type: 'string', description: 'Комментарий к переводу.' },
+        amount: { type: 'string', description: 'Сумма > 0.' },
+        from_account: { type: 'string', description: 'Счёт списания.' },
+        to_account: { type: 'string', description: 'Счёт зачисления.' },
+        currency: { type: 'string', description: 'Валюта.' },
+        description: { type: 'string', description: 'Комментарий.' },
         confirm: {
           type: 'boolean',
-          description:
-            'Подтверждение, если перевод опустошает счёт-источник. Спрашивай у пользователя; true — только после явного «да».',
+          description: 'true — только после «да», если опустошает счёт.',
         },
       },
       required: ['amount', 'from_account', 'to_account'],
@@ -2599,25 +2598,22 @@ export const financeTools: Tool[] = [
     name: 'add_exchange',
     effect: { kind: 'create' },
     description:
-      'Обменять валюту между счетами: списать сумму в одной валюте и зачислить в другой. ' +
-      'Если to_amount не указан, сумма зачисления считается по живому курсу и округляется вверх до ,99.',
+      'Обмен валюты между счетами. Без to_amount — расчёт по курсу с округлением вверх до ,99.',
     schema: {
       type: 'object',
       properties: {
-        from_account: { type: 'string', description: 'Счёт-источник.' },
-        from_amount: { type: 'string', description: 'Сколько списать.' },
+        from_account: { type: 'string', description: 'Счёт списания.' },
+        from_amount: { type: 'string', description: 'Сумма списания > 0.' },
         from_currency: { type: 'string', description: 'Валюта списания.' },
-        to_account: { type: 'string', description: 'Счёт-получатель.' },
+        to_account: { type: 'string', description: 'Счёт зачисления.' },
         to_amount: {
           type: 'string',
-          description:
-            'Сколько зачислить. Не указывай, если нужен расчёт по курсу: сумма посчитается сама и округлится вверх до ,99.',
+          description: 'Сумма зачисления (не указывать для авто-курса и округления вверх до ,99).',
         },
         to_currency: { type: 'string', description: 'Валюта зачисления.' },
         confirm: {
           type: 'boolean',
-          description:
-            'Подтверждение, если обмен опустошает счёт-источник. Спрашивай у пользователя; true — только после явного «да».',
+          description: 'true — только после «да», если опустошает счёт.',
         },
       },
       required: ['from_account', 'from_amount', 'from_currency', 'to_account', 'to_currency'],
@@ -2628,16 +2624,16 @@ export const financeTools: Tool[] = [
     name: 'set_budget',
     effect: { kind: 'mutate' },
     description:
-      'Установить месячный лимит бюджета по категории расходов (в EUR) на указанный месяц (по умолчанию текущий) или скопировать лимиты с прошлого месяца.',
+      'Задать месячный лимит категории (EUR) или скопировать с прошлого месяца.',
     schema: {
       type: 'object',
       properties: {
         category_name: { type: 'string', description: 'Категория расходов.' },
-        limit_amount_eur: { type: 'string', description: 'Лимит на месяц в EUR.' },
-        month: { type: 'string', description: 'Месяц в формате YYYY-MM; по умолчанию текущий.' },
+        limit_amount_eur: { type: 'string', description: 'Лимит, EUR.' },
+        month: { type: 'string', description: 'YYYY-MM (дефолт текущий).' },
         copy_from_previous: {
           type: 'boolean',
-          description: 'Скопировать недостающие лимиты с прошлого месяца.',
+          description: 'Скопировать с прошлого месяца.',
         },
       },
       required: [],
@@ -2647,12 +2643,12 @@ export const financeTools: Tool[] = [
   {
     name: 'delete_budget',
     effect: { kind: 'mutate' },
-    description: 'Удалить месячный лимит бюджета по категории расходов.',
+    description: 'Удалить месячный лимит категории.',
     schema: {
       type: 'object',
       properties: {
         category_name: { type: 'string', description: 'Категория расходов.' },
-        month: { type: 'string', description: 'Месяц в формате YYYY-MM; по умолчанию текущий.' },
+        month: { type: 'string', description: 'YYYY-MM (дефолт текущий).' },
       },
       required: ['category_name'],
     },
@@ -2662,11 +2658,11 @@ export const financeTools: Tool[] = [
     name: 'get_budget_plan',
     effect: { kind: 'read' },
     description:
-      'Показать месячный план бюджета: свободные деньги, обязательные платежи, лимиты по категориям (включая без трат) и остаток сверх плана.',
+      'Месячный план бюджета: свободные деньги, платежи, лимиты и остаток.',
     schema: {
       type: 'object',
       properties: {
-        month: { type: 'string', description: 'Месяц в формате YYYY-MM; по умолчанию текущий.' },
+        month: { type: 'string', description: 'YYYY-MM (дефолт текущий).' },
       },
       required: [],
     },
@@ -2676,7 +2672,7 @@ export const financeTools: Tool[] = [
     name: 'query_spending',
     effect: { kind: 'read' },
     description:
-      'Показать расходы текущего месяца по категориям в сравнении с установленными бюджетами.',
+      'Расходы текущего месяца по категориям в сравнении с бюджетами.',
     schema: { type: 'object', properties: {} },
     run: querySpending,
   },
@@ -2684,14 +2680,13 @@ export const financeTools: Tool[] = [
     name: 'can_i_afford',
     effect: { kind: 'read' },
     description:
-      'Проверить, доступна ли покупка из свободных денег, не расходуя защищённый резерв под платежи. ' +
-      'Возвращает вердикт (доступно / осторожно / недоступно) и влияние на запас дней.',
+      'Проверить покупку из свободных денег (не трогая резерв под платежи): вердикт и влияние на runway.',
     schema: {
       type: 'object',
       properties: {
-        amount: { type: 'string', description: 'Стоимость покупки.' },
-        currency: { type: 'string', description: 'Валюта покупки, по умолчанию EUR.' },
-        item_name: { type: 'string', description: 'Название товара или услуги.' },
+        amount: { type: 'string', description: 'Стоимость.' },
+        currency: { type: 'string', description: 'Валюта (дефолт EUR).' },
+        item_name: { type: 'string', description: 'Товар/услуга.' },
       },
       required: ['amount'],
     },
@@ -2700,7 +2695,7 @@ export const financeTools: Tool[] = [
   {
     name: 'get_fin_balances',
     effect: { kind: 'read' },
-    description: 'Показать текущие балансы всех счетов и итог в EUR.',
+    description: 'Текущие балансы всех счетов и итог в EUR.',
     schema: { type: 'object', properties: {} },
     run: getBalances,
   },
@@ -2708,7 +2703,7 @@ export const financeTools: Tool[] = [
     name: 'get_fx_rates',
     effect: { kind: 'read' },
     description:
-      'Показать живые курсы валют (дата, база, сколько единиц валюты за 1 базовую). Нужны для конвертации, чтобы не выдумывать курс.',
+      'Живые курсы валют (к 1 базовой). Вызывать перед конвертацией.',
     schema: { type: 'object', properties: {} },
     run: getFxRates,
   },
@@ -2716,14 +2711,14 @@ export const financeTools: Tool[] = [
     name: 'set_fx_rate',
     effect: { kind: 'mutate' },
     description:
-      'Сохранить живой курс валюты на сегодня: сколько единиц валюты за 1 EUR. Нужен, когда для обмена нет курса на дату операции.',
+      'Сохранить курс валюты на сегодня (единиц за 1 EUR).',
     schema: {
       type: 'object',
       properties: {
-        code: { type: 'string', description: 'Код валюты, например USD.' },
+        code: { type: 'string', description: 'Код валюты (USD…).' },
         per_eur: {
           type: 'string',
-          description: 'Сколько единиц валюты за 1 EUR, например 0.92 (база — EUR).',
+          description: 'Единиц за 1 EUR (напр. 0.92).',
         },
       },
       required: ['code', 'per_eur'],
@@ -2733,17 +2728,16 @@ export const financeTools: Tool[] = [
   {
     name: 'set_account_balance',
     effect: { kind: 'mutate' },
-    description: 'Установить точный баланс счёта (если счёта нет — создать его).',
+    description: 'Задать точный баланс счёта (или создать счёт).',
     schema: {
       type: 'object',
       properties: {
         account_name: { type: 'string', description: 'Название счёта.' },
         currency: { type: 'string', description: 'Валюта счёта.' },
-        new_balance: { type: 'string', description: 'Новый баланс, например "350,00".' },
+        new_balance: { type: 'string', description: 'Новый баланс, напр. "350,00".' },
         confirm: {
           type: 'boolean',
-          description:
-            'Подтверждение, если новый баланс — ноль при ненулевом текущем. Спрашивай у пользователя; true — только после явного «да».',
+          description: 'true — только после «да», если обнуляет ненулевой баланс.',
         },
       },
       required: ['account_name', 'new_balance'],
@@ -2754,11 +2748,11 @@ export const financeTools: Tool[] = [
     name: 'reset_finance_history',
     effect: { kind: 'destroy', bulk: true },
     description:
-      'Удалить всю историю транзакций. Требует подтверждения confirm=true; балансы счетов сохраняются.',
+      'Удалить всю историю транзакций (балансы сохраняются; нужен confirm=true).',
     schema: {
       type: 'object',
       properties: {
-        confirm: { type: 'boolean', description: 'Подтверждение удаления истории.' },
+        confirm: { type: 'boolean', description: 'Подтверждение удаления.' },
       },
     },
     run: resetFinanceHistory,
@@ -2769,11 +2763,11 @@ export const financeTools: Tool[] = [
     // возвращаются к состоянию до операции — защищаемый инвариант восстановлен, а сама
     // запись воспроизводима из raw-текста. Поэтому это `mutate`, а не `destroy`.
     effect: { kind: 'mutate' },
-    description: 'Отменить последнюю транзакцию (по желанию — только по конкретному счёту).',
+    description: 'Отменить последнюю транзакцию (опц. по счёту).',
     schema: {
       type: 'object',
       properties: {
-        account_name: { type: 'string', description: 'Счёт, по которому отменяем операцию.' },
+        account_name: { type: 'string', description: 'Название счёта.' },
       },
     },
     run: undoLastTransactionTool,
@@ -2782,15 +2776,15 @@ export const financeTools: Tool[] = [
     name: 'edit_last_transaction',
     effect: { kind: 'mutate' },
     description:
-      'Исправить последнюю транзакцию: сумму, валюту, категорию или описание. Переводы не редактируются.',
+      'Исправить последнюю транзакцию (сумма, валюта, категория, описание; без переводов).',
     schema: {
       type: 'object',
       properties: {
-        account_name: { type: 'string', description: 'Счёт, к которому относится транзакция.' },
-        category_name: { type: 'string', description: 'Новая категория.' },
-        amount: { type: 'string', description: 'Новая сумма.' },
-        currency: { type: 'string', description: 'Новая валюта.' },
-        description: { type: 'string', description: 'Новое описание.' },
+        account_name: { type: 'string', description: 'Счёт.' },
+        category_name: { type: 'string', description: 'Категория.' },
+        amount: { type: 'string', description: 'Сумма.' },
+        currency: { type: 'string', description: 'Валюта.' },
+        description: { type: 'string', description: 'Описание.' },
       },
     },
     run: editLastTransaction,
@@ -2798,17 +2792,16 @@ export const financeTools: Tool[] = [
   {
     name: 'adjust_account_balance',
     effect: { kind: 'mutate' },
-    description: 'Скорректировать баланс счёта на дельту (положительную или отрицательную).',
+    description: 'Сдвинуть баланс счёта на дельту (+/-).',
     schema: {
       type: 'object',
       properties: {
         account_name: { type: 'string', description: 'Название счёта.' },
         currency: { type: 'string', description: 'Валюта счёта.' },
-        delta: { type: 'string', description: 'Изменение баланса, например "-25,00".' },
+        delta: { type: 'string', description: 'Дельта, напр. "-25,00".' },
         confirm: {
           type: 'boolean',
-          description:
-            'Подтверждение, если корректировка приводит баланс к нулю. Спрашивай у пользователя; true — только после явного «да».',
+          description: 'true — только после «да», если обнуляет баланс.',
         },
       },
       required: ['account_name', 'delta'],
@@ -2818,18 +2811,18 @@ export const financeTools: Tool[] = [
   {
     name: 'mark_liability_paid',
     effect: { kind: 'create' },
-    description: 'Отметить платёж по обязательству за текущий месяц (по желанию — со списанием со счёта).',
+    description: 'Отметить платёж по обязательству за месяц (опц. со списанием).',
     schema: {
       type: 'object',
       properties: {
-        liability_name: { type: 'string', description: 'Название обязательства.' },
-        amount: { type: 'string', description: 'Сумма платежа (по умолчанию — месячный платёж).' },
-        account_name: { type: 'string', description: 'Счёт для списания.' },
+        liability_name: { type: 'string', description: 'Обязательство.' },
+        amount: { type: 'string', description: 'Сумма (дефолт — месячный платёж).' },
+        account_name: { type: 'string', description: 'Счёт списания.' },
         deduct_from_account: {
           type: 'boolean',
-          description: 'Списать ли платёж с баланса счёта.',
+          description: 'Списать со счёта.',
         },
-        payment_date: { type: 'string', description: 'Дата платежа YYYY-MM-DD.' },
+        payment_date: { type: 'string', description: 'Дата YYYY-MM-DD.' },
       },
       required: ['liability_name'],
     },
@@ -2838,12 +2831,12 @@ export const financeTools: Tool[] = [
   {
     name: 'link_liability_account',
     effect: { kind: 'mutate' },
-    description: 'Привязать обязательство к счёту, с которого оно оплачивается.',
+    description: 'Привязать обязательство к счёту оплаты.',
     schema: {
       type: 'object',
       properties: {
-        liability_name: { type: 'string', description: 'Название обязательства.' },
-        account_name: { type: 'string', description: 'Название счёта.' },
+        liability_name: { type: 'string', description: 'Обязательство.' },
+        account_name: { type: 'string', description: 'Счёт.' },
       },
       required: ['liability_name', 'account_name'],
     },
@@ -2853,7 +2846,7 @@ export const financeTools: Tool[] = [
     name: 'get_liabilities',
     effect: { kind: 'read' },
     description:
-      'Показать активные обязательства и долги с группировкой по очередям, сроками и статусом оплаты.',
+      'Активные обязательства и долги по очередям, срокам и оплате.',
     schema: { type: 'object', properties: {} },
     run: getLiabilities,
   },
@@ -2861,24 +2854,23 @@ export const financeTools: Tool[] = [
     name: 'add_liability',
     effect: { kind: 'create' },
     description:
-      'Добавить новое обязательство, подписку, регулярный платёж, кредит или долг.',
+      'Добавить обязательство, подписку, кредит или долг.',
     schema: {
       type: 'object',
       properties: {
-        name: { type: 'string', description: 'Название обязательства, подписки или кредитора.' },
-        amount: { type: 'string', description: 'Общая сумма долга или стоимость платежа.' },
-        monthly_payment: { type: 'string', description: 'Ежемесячный платёж (для подписок и кредитов).' },
-        currency: { type: 'string', description: 'Валюта (EUR, USD, RUB, KZT, TRY); по умолчанию базовая.' },
+        name: { type: 'string', description: 'Название.' },
+        amount: { type: 'string', description: 'Общая сумма.' },
+        monthly_payment: { type: 'string', description: 'Месячный платёж.' },
+        currency: { type: 'string', description: 'Валюта (EUR, USD, RUB, KZT, TRY; дефолт — базовая).' },
         queue: {
           type: 'string',
-          description:
-            'Очередь: subscription, service, bank, queue_1, queue_2, queue_3, queue_4, investors.',
+          description: 'Очередь: subscription, service, bank, queue_1..queue_4, investors.',
         },
-        payment_day: { type: 'integer', description: 'День списания в месяце (1–31).' },
-        total_payments: { type: 'integer', description: 'Общее количество оставшихся платежей.' },
-        end_date: { type: 'string', description: 'Дата окончания в формате YYYY-MM-DD.' },
-        account_name: { type: 'string', description: 'Счёт для списания.' },
-        notes: { type: 'string', description: 'Комментарий или условия.' },
+        payment_day: { type: 'integer', description: 'День месяца (1–31).' },
+        total_payments: { type: 'integer', description: 'Осталось платежей.' },
+        end_date: { type: 'string', description: 'Дата окончания YYYY-MM-DD.' },
+        account_name: { type: 'string', description: 'Счёт списания.' },
+        notes: { type: 'string', description: 'Комментарий.' },
       },
       required: ['name'],
     },
@@ -2888,21 +2880,21 @@ export const financeTools: Tool[] = [
     name: 'update_liability',
     effect: { kind: 'mutate' },
     description:
-      'Обновить параметры существующего обязательства, подписки или долга (сумму, платёж, день, счёт, активность).',
+      'Обновить обязательство, подписку или долг.',
     schema: {
       type: 'object',
       properties: {
-        liability_name: { type: 'string', description: 'Текущее название обязательства.' },
+        liability_name: { type: 'string', description: 'Текущее название.' },
         new_name: { type: 'string', description: 'Новое название.' },
-        amount: { type: 'string', description: 'Новая общая сумма.' },
-        monthly_payment: { type: 'string', description: 'Новый ежемесячный платёж.' },
-        currency: { type: 'string', description: 'Новая валюта.' },
-        queue: { type: 'string', description: 'Новая очередь.' },
-        payment_day: { type: 'integer', description: 'Новый день платежа (1–31 или 0 для сброса).' },
-        total_payments: { type: 'integer', description: 'Новое число платежей.' },
-        end_date: { type: 'string', description: 'Новая дата окончания YYYY-MM-DD или "none".' },
-        account_name: { type: 'string', description: 'Название счёта или "none" для отвязки.' },
-        notes: { type: 'string', description: 'Новый комментарий.' },
+        amount: { type: 'string', description: 'Общая сумма.' },
+        monthly_payment: { type: 'string', description: 'Месячный платёж.' },
+        currency: { type: 'string', description: 'Валюта.' },
+        queue: { type: 'string', description: 'Очередь.' },
+        payment_day: { type: 'integer', description: 'День платежа (1–31; 0 — сброс).' },
+        total_payments: { type: 'integer', description: 'Число платежей.' },
+        end_date: { type: 'string', description: 'Дата YYYY-MM-DD или "none".' },
+        account_name: { type: 'string', description: 'Счёт или "none" для отвязки.' },
+        notes: { type: 'string', description: 'Комментарий.' },
         is_active: { type: 'boolean', description: 'true — активно, false — закрыто/пауза.' },
       },
       required: ['liability_name'],
@@ -2912,11 +2904,11 @@ export const financeTools: Tool[] = [
   {
     name: 'delete_liability',
     effect: { kind: 'destroy' },
-    description: 'Удалить обязательство, подписку или долг из базы (если отказался или закрыто).',
+    description: 'Безвозвратно удалить обязательство, подписку или долг.',
     schema: {
       type: 'object',
       properties: {
-        liability_name: { type: 'string', description: 'Название обязательства или подписки.' },
+        liability_name: { type: 'string', description: 'Название.' },
       },
       required: ['liability_name'],
     },
@@ -2925,17 +2917,17 @@ export const financeTools: Tool[] = [
   {
     name: 'create_account',
     effect: { kind: 'create' },
-    description: 'Создать новый денежный счёт или карту (валюта, начальный баланс, конверт spendable/reserved).',
+    description: 'Создать счёт/карту (валюта, баланс, конверт spendable/reserved).',
     schema: {
       type: 'object',
       properties: {
-        name: { type: 'string', description: 'Название счёта или карты.' },
-        currency: { type: 'string', description: 'Валюта (EUR, USD, RUB…); по умолчанию базовая.' },
-        initial_balance: { type: 'string', description: 'Начальный баланс (по умолчанию 0).' },
+        name: { type: 'string', description: 'Название счёта.' },
+        currency: { type: 'string', description: 'Валюта (дефолт — базовая).' },
+        initial_balance: { type: 'string', description: 'Начальный баланс (дефолт 0).' },
         envelope: {
           type: 'string',
           enum: ['spendable', 'reserved'],
-          description: 'Конверт: spendable (свободные) или reserved (резерв).',
+          description: 'spendable (свободные) или reserved (резерв).',
         },
       },
       required: ['name'],
@@ -2945,14 +2937,14 @@ export const financeTools: Tool[] = [
   {
     name: 'update_account',
     effect: { kind: 'mutate' },
-    description: 'Изменить настройки счёта: переименовать, поменять конверт (spendable/reserved) или скрыть.',
+    description: 'Переименовать счёт, сменить конверт (spendable/reserved) или скрыть.',
     schema: {
       type: 'object',
       properties: {
-        account_name: { type: 'string', description: 'Текущее название счёта.' },
-        currency: { type: 'string', description: 'Валюта субсчёта (если у банка несколько валют).' },
-        new_name: { type: 'string', description: 'Новое название счёта.' },
-        envelope: { type: 'string', description: 'Конверт: spendable (свободные) или reserved (резерв).' },
+        account_name: { type: 'string', description: 'Текущее название.' },
+        currency: { type: 'string', description: 'Валюта субсчёта.' },
+        new_name: { type: 'string', description: 'Новое название.' },
+        envelope: { type: 'string', description: 'spendable или reserved.' },
         is_active: { type: 'boolean', description: 'true — активен, false — скрыт.' },
       },
       required: ['account_name'],
@@ -2962,12 +2954,12 @@ export const financeTools: Tool[] = [
   {
     name: 'delete_account',
     effect: { kind: 'destroy' },
-    description: 'Удалить счёт без истории транзакций (если счёт не использовался).',
+    description: 'Безвозвратно удалить неиспользуемый счёт (без транзакций).',
     schema: {
       type: 'object',
       properties: {
         account_name: { type: 'string', description: 'Название счёта.' },
-        currency: { type: 'string', description: 'Валюта субсчёта (если у банка несколько валют).' },
+        currency: { type: 'string', description: 'Валюта субсчёта.' },
       },
       required: ['account_name'],
     },
@@ -2976,13 +2968,13 @@ export const financeTools: Tool[] = [
   {
     name: 'list_transactions',
     effect: { kind: 'read' },
-    description: 'Показать последние финансовые операции с их id, датами, суммами и счетами.',
+    description: 'Последние финансовые операции (id, даты, суммы, счета).',
     schema: {
       type: 'object',
       properties: {
-        account_name: { type: 'string', description: 'Фильтр по названию счёта.' },
-        kind: { type: 'string', description: 'Тип: expense, income, transfer, exchange.' },
-        limit: { type: 'integer', description: 'Сколько операций показать (по умолчанию 20, макс. 100).' },
+        account_name: { type: 'string', description: 'Фильтр по счёту.' },
+        kind: { type: 'string', description: 'expense, income, transfer, exchange.' },
+        limit: { type: 'integer', description: 'Лимит (дефолт 20, макс 100).' },
       },
     },
     run: listTransactionsTool,
@@ -2993,12 +2985,12 @@ export const financeTools: Tool[] = [
     // возвращаются к состоянию до операции — денежный инвариант восстановлен. Тот же
     // класс, что у `undo_last_transaction`, поэтому `mutate`, а не `destroy`.
     effect: { kind: 'mutate' },
-    description: 'Удалить и откатить финансовую операцию по её id или описанию, вернув балансы.',
+    description: 'Удалить и откатить операцию по id или описанию (балансы вернутся).',
     schema: {
       type: 'object',
       properties: {
-        transaction_id: { type: 'integer', description: 'Числовой id операции (из list_transactions).' },
-        query: { type: 'string', description: 'Фрагмент описания недавней операции, если id не указан.' },
+        transaction_id: { type: 'integer', description: 'ID из list_transactions.' },
+        query: { type: 'string', description: 'Фрагмент описания (если без id).' },
       },
     },
     run: deleteTransactionTool,

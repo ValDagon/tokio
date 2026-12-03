@@ -286,6 +286,8 @@
   },
   "agent": {
     "confirm_prompt": "⚠️ Confirm the action: {{name}}{{detail}}\n\nNothing has been changed yet. Reply “yes” and I will do it.",
+    "confirm_batch_trash": "⚠️ Confirm bulk move to trash ({{count}}): {{targets}}\n\nNothing has been deleted yet. Reply “yes” and I will move them to trash.",
+    "confirm_next_trash": "⚠️ Confirm the next move to trash: {{targets}}\n\nThe previous deletion has already been done; this one has not been executed yet. Reply “yes” and I will move it to trash.",
     "confirm_expired": "⏱ The confirmation has expired — nothing was done. Ask again if you still need it.",
     "deadline_base": "⏱ I could not finish everything in one turn and stopped so I could answer.",
     "deadline_done_header": "Done before stopping:",

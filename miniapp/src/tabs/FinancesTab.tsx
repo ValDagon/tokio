@@ -159,12 +159,14 @@ export const FinancesTab: React.FC<FinancesTabProps> = ({
   const { t, formatNumber, formatDate } = useI18n();
   const currSym = getCurrencySymbol(baseCurrency);
   const [showTotals, setShowTotals] = React.useState(false);
+  const [prevLiabilityQueue, setPrevLiabilityQueue] = React.useState(activeLiabilityQueue);
   const [showAllLiabilities, setShowAllLiabilities] = React.useState(() => Boolean(activeLiabilityQueue));
-  React.useEffect(() => {
+  if (activeLiabilityQueue !== prevLiabilityQueue) {
+    setPrevLiabilityQueue(activeLiabilityQueue);
     if (activeLiabilityQueue) {
       setShowAllLiabilities(true);
     }
-  }, [activeLiabilityQueue]);
+  }
   const [linkingLiability, setLinkingLiability] = React.useState<Liability | null>(null);
 
   // Account Envelope Toggle & Edit state
