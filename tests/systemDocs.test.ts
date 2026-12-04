@@ -14,11 +14,15 @@ import { resetDb, sqliteDDL } from './mocks/sdk';
 import { TABLES } from '../src/db/tables';
 import { createTableStatements } from '../src/db/ddl';
 import type { DocChapterInput } from '../src/lib/dal/docs';
+import { ensureUser } from '../src/lib/dal/users';
+import { getChapter, updateChapter } from '../src/lib/dal/docs';
 import {
   DEFAULT_DOC_SEEDS,
+  SYSTEM_DOCS_SEED_VERSION,
   TOPIC_ALIASES,
   countOccurrences,
   docsManifest,
+  ensureLatestSystemDocs,
   getDoc,
   hasDocs,
   listDocs,
@@ -299,5 +303,35 @@ describe('searchDocs', () => {
 
     const forB = await searchDocs(USER_B, 'отчёты');
     expect(forB).toContain('Документация пока не заполнена');
+  });
+
+  it('DEFAULT_DOC_SEEDS покрывает комнаты, микрошаги, Thought Partner и /talk', async () => {
+    await seedDocs(USER_A);
+
+    const roomsAnswer = await searchDocs(USER_A, 'комнаты', 'комнаты');
+    expect(roomsAnswer).toContain('/topics setup');
+    expect(roomsAnswer).toContain('Thought Partner');
+
+    const stepsAnswer = await searchDocs(USER_A, 'микрошаги', 'микрошаги');
+    expect(stepsAnswer).toContain('2–5 минут');
+
+    const partnerAnswer = await searchDocs(USER_A, 'read-only', 'thought_partner');
+    expect(partnerAnswer).toContain('/talk');
+  });
+
+  it('ensureLatestSystemDocs обновляет незакреплённые главы, не трогает pinned и идемпотентен', async () => {
+    await ensureUser(USER_A, 'Tester');
+    await seedDocs(USER_A);
+    await updateChapter(USER_A, '00_overview', { content: 'Устаревшая глава', isPinned: false });
+    await updateChapter(USER_A, '01_tasks_and_reminders', { content: 'Личная правка', isPinned: true });
+
+    const first = await ensureLatestSystemDocs(USER_A);
+    expect(first).toBe(true);
+    expect((await getChapter(USER_A, '00_overview'))?.content).toContain('/topics');
+    expect((await getChapter(USER_A, '01_tasks_and_reminders'))?.content).toBe('Личная правка');
+
+    const second = await ensureLatestSystemDocs(USER_A);
+    expect(second).toBe(false);
+    expect(SYSTEM_DOCS_SEED_VERSION).toBeTruthy();
   });
 });

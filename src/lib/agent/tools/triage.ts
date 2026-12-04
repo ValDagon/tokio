@@ -124,7 +124,12 @@ async function triageTasks(args: ToolArgs, ctx: ToolContext): Promise<ToolOutcom
       if (!sphere) return fail('Для режима sphere нужна сфера (sphere): категория или подкатегория.');
 
       const wanted = sphere.toLowerCase();
-      const all = await listTasks(ctx.userId, { status: 'todo', itemType: 'task', limit: 200 });
+      const all = await listTasks(ctx.userId, {
+        status: 'todo',
+        itemType: 'task',
+        parentId: null,
+        limit: 200,
+      });
       const matched = all.filter((task) => {
         const category = names.category(task.categoryId)?.toLowerCase() ?? '';
         const subcategory = names.subcategory(task.subcategoryId)?.toLowerCase() ?? '';
@@ -153,7 +158,12 @@ async function triageTasks(args: ToolArgs, ctx: ToolContext): Promise<ToolOutcom
       };
     }
 
-    const all = await listTasks(ctx.userId, { status: 'todo', itemType: 'task', limit: 200 });
+    const all = await listTasks(ctx.userId, {
+      status: 'todo',
+      itemType: 'task',
+      parentId: null,
+      limit: 200,
+    });
     const focus = all.filter((task) => {
       const due = dueDateKey(task, ctx.timezone);
       return due !== null && due <= today;

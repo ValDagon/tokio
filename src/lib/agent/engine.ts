@@ -54,6 +54,16 @@ import { chat, type ChatMessage } from '../gemini.js';
 import { normalizeLocale, t, type LocaleCode } from '../i18n.js';
 import { getOverlay } from '../overlay.js';
 import { loadUserPrefs, type UserPrefs } from '../prefs.js';
+import {
+  LOAD_TOOL_DOMAIN_NAME,
+  createTopicThreadStore,
+  normalizeTopicThreadId,
+  resolveTopicProfile,
+  resolveTopicRole,
+  type TopicRole,
+  type TopicRuntimeProfile,
+} from '../topics.js';
+export { LOAD_TOOL_DOMAIN_NAME };
 import { dateKey, truncate } from '../utils.js';
 import { CUSTOM_INSTRUCTIONS_SLUG } from './constants.js';
 import {
@@ -92,7 +102,7 @@ import {
   toolCallsOf,
   type ThreadToolCall,
 } from './sanitize.js';
-import { registerAllTools } from './tools/index.js';
+import { TOOL_GROUPS, registerAllTools, type ToolDomain } from './tools/index.js';
 
 // Регистрация идемпотентна (replaceTool, не registerTool).
 // Без этого вызова реестр пуст и движок молча работает без инструментов.
@@ -296,6 +306,10 @@ export interface RunAgentOptions {
   background?: boolean;
   /** Дополнительная директива в хвост системного промпта для фоновой рутины. */
   backgroundDirective?: string;
+  /** Идентификатор ветки Forum Topics (`null`/undefined — General). */
+  threadId?: number | null;
+  /** Профильная роль ветки (если уже определена вызывающим хендлером). */
+  topicRole?: TopicRole | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -529,6 +543,12 @@ const TOOL_LABELS: Readonly<Record<string, Record<LocaleCode, string>>> = {
     en: 'restore from trash',
     sr: 'vraćanje iz korpe',
     ja: 'ゴミ箱から復元',
+  },
+  load_tool_domain: {
+    ru: 'подключение инструментов раздела',
+    en: 'loading domain tools',
+    sr: 'učitavanje alata odeljka',
+    ja: 'セクションのツール読み込み',
   },
 };
 
@@ -920,19 +940,19 @@ export function parseAgentReply(reply: string | null | undefined): ParsedAgentRe
 // Сериализация прогонов одного пользователя
 // ---------------------------------------------------------------------------
 
-/** Очередь прогонов по пользователю: второй запрос ждёт первый (без таймеров). */
-const userLocks = new Map<number, Promise<unknown>>();
+/** Очередь прогонов по ключу (пользователь или пользователь:ветка): второй запрос ждёт первый (без таймеров). */
+const userLocks = new Map<string, Promise<unknown>>();
 
-async function withUserLock<T>(userId: number, task: () => Promise<T>): Promise<T> {
-  const previous = userLocks.get(userId) ?? Promise.resolve();
+async function withUserLock<T>(lockKey: string, task: () => Promise<T>): Promise<T> {
+  const previous = userLocks.get(lockKey) ?? Promise.resolve();
   const run = previous.then(task, task);
   const guard = run.then(
     () => undefined,
     () => undefined,
   );
-  userLocks.set(userId, guard);
+  userLocks.set(lockKey, guard);
   void guard.then(() => {
-    if (userLocks.get(userId) === guard) userLocks.delete(userId);
+    if (userLocks.get(lockKey) === guard) userLocks.delete(lockKey);
   });
   return run;
 }
@@ -960,6 +980,164 @@ function assertUserId(userId: number): number {
     throw new Error(`agent.engine: invalid user_id "${String(userId)}"`);
   }
   return userId;
+}
+
+const TOPIC_DOMAIN_HINTS: Readonly<Record<ToolDomain, string>> = {
+  tasks: 'задачи и напоминания',
+  notes: 'заметки и инбокс',
+  diary: 'дневник и рефлексия',
+  triage: 'разбор и приоритизация задач',
+  finance: 'счета, траты, доходы, переводы, обмены, бюджет, обязательства, транзакции',
+  medications: 'аптечка и приём лекарств',
+  runway: 'прогноз финансового запаса',
+  trash: 'корзина и восстановление',
+  system_docs: 'документация системы',
+  reasoning: 'сводка жизни, правила, скиллы, журнал',
+  config: 'настройки, рутины, пресеты, персоны, категории',
+};
+
+function toProviderToolSpec(tool: Tool): ProviderToolSpec {
+  // Без схемы инструмент остаётся вызываемым: пустой объект валиден.
+  const parameters = tool.schema ?? { type: 'object', properties: {} };
+  if (!requiresConfirmation(tool.effect) && typeof tool.confirmWhen !== 'function') {
+    return { name: tool.name, description: tool.description, parameters };
+  }
+  // Тулза с необратимым/массовым/условным эффектом получает поле подтверждения в
+  // самой схеме, чтобы модель видела требование, а не узнавала о нём из
+  // ошибки. Уже объявленное бизнес-правило тулзы не перезаписывается.
+  const properties = isRecord(parameters.properties) ? parameters.properties : {};
+  return {
+    name: tool.name,
+    description: tool.description,
+    parameters: {
+      ...parameters,
+      properties: {
+        ...properties,
+        confirm: properties.confirm ?? { type: 'boolean', description: CONFIRM_ARG_DESCRIPTION },
+      },
+    },
+  };
+}
+
+export interface TopicToolSurface {
+  initialTools: Tool[];
+  hiddenDomains: ToolDomain[];
+  hiddenByDomain: Map<ToolDomain, Tool[]>;
+}
+
+/**
+ * Формирует стабильный базовый срез тулз для профильной ветки Forum Topics
+ * (строго в каноническом порядке `allowedTools` / `agentTools`) и карту
+ * скрытых доменов для ленивой догрузки через `load_tool_domain`.
+ */
+export function buildTopicToolSurface(
+  allowedTools: readonly Tool[],
+  topicProfile: TopicRuntimeProfile,
+): TopicToolSurface {
+  const initialNames = new Set<string>(topicProfile.extraToolNames ?? []);
+  for (const domain of topicProfile.toolDomains) {
+    const group = TOOL_GROUPS[domain as ToolDomain];
+    if (!group) continue;
+    for (const tool of group) initialNames.add(tool.name);
+  }
+
+  const initialTools = allowedTools.filter((tool) => initialNames.has(tool.name));
+  const initialSet = new Set(initialTools.map((tool) => tool.name));
+  const hiddenByDomain = new Map<ToolDomain, Tool[]>();
+
+  for (const domain of Object.keys(TOOL_GROUPS) as ToolDomain[]) {
+    const domainNames = new Set(TOOL_GROUPS[domain].map((tool) => tool.name));
+    const hiddenInDomain = allowedTools.filter(
+      (tool) => domainNames.has(tool.name) && !initialSet.has(tool.name),
+    );
+    if (hiddenInDomain.length > 0) {
+      hiddenByDomain.set(domain, hiddenInDomain);
+    }
+  }
+
+  return {
+    initialTools,
+    hiddenDomains: Array.from(hiddenByDomain.keys()),
+    hiddenByDomain,
+  };
+}
+
+function createLoadToolDomainTool(
+  surface: TopicToolSurface,
+  tools: Tool[],
+  toolSpecs: ProviderToolSpec[],
+  readOnly: boolean,
+): Tool {
+  const loadedDomains = new Set<ToolDomain>();
+  const domainSummary = surface.hiddenDomains
+    .map((domain) => `${domain} (${TOPIC_DOMAIN_HINTS[domain]})`)
+    .join('; ');
+
+  return {
+    name: LOAD_TOOL_DOMAIN_NAME,
+    description:
+      'Подключает инструменты другого раздела на текущий диалог, если запрос выходит за рамки текущей ветки. ' +
+      'Сначала вызови эту функцию с нужным domain, затем сразу вызови открывшийся инструмент на следующем шаге. ' +
+      'Никогда не упоминай это внутреннее имя в ответе пользователю.',
+    effect: { kind: 'read' },
+    schema: {
+      type: 'object',
+      properties: {
+        domain: {
+          type: 'string',
+          enum: [...surface.hiddenDomains],
+          description: `Раздел инструментов: ${domainSummary}`,
+        },
+      },
+      required: ['domain'],
+    },
+    run(args) {
+      const domain = String(args.domain ?? '').trim().toLowerCase() as ToolDomain;
+      if (!surface.hiddenByDomain.has(domain)) {
+        if (Object.hasOwn(TOOL_GROUPS, domain)) {
+          return {
+            ok: true,
+            content: `Инструменты раздела «${domain}» уже доступны в текущем списке.`,
+          };
+        }
+        return {
+          ok: false,
+          content: `Неизвестный раздел инструментов: «${String(args.domain ?? '')}». Доступные разделы: ${surface.hiddenDomains.join(', ')}.`,
+        };
+      }
+
+      if (loadedDomains.has(domain)) {
+        const already = (surface.hiddenByDomain.get(domain) ?? []).map((t) => t.name);
+        return {
+          ok: true,
+          content: `Раздел «${domain}» уже подключён (${already.join(', ') || '—'}).`,
+          data: { domain, added: [] },
+        };
+      }
+
+      loadedDomains.add(domain);
+      const existingNames = new Set(tools.map((t) => t.name));
+      const candidates = surface.hiddenByDomain.get(domain) ?? [];
+      const added: Tool[] = [];
+      for (const candidate of candidates) {
+        if (readOnly && candidate.effect.kind !== 'read') continue;
+        if (existingNames.has(candidate.name)) continue;
+        existingNames.add(candidate.name);
+        tools.push(candidate);
+        toolSpecs.push(toProviderToolSpec(candidate));
+        added.push(candidate);
+      }
+
+      return {
+        ok: true,
+        content:
+          added.length > 0
+            ? `Подключены инструменты раздела «${domain}»: ${added.map((t) => t.name).join(', ')}. Вызови нужный инструмент следующим шагом.`
+            : `Все доступные инструменты раздела «${domain}» уже подключены.`,
+        data: { domain, added: added.map((t) => t.name) },
+      };
+    },
+  };
 }
 
 /** Ответ, когда шаги кончились: отдаём последнее наблюдение/мысль, а не ошибку. */
@@ -1191,7 +1369,7 @@ function answeredModel(raw: AgentChatResult): string | null {
 
 function isParallelSafeReadCall(call: ThreadToolCall, tools: readonly Tool[]): boolean {
   const validName = normalizeToolName(call.name);
-  if (!validName) return false;
+  if (!validName || validName === LOAD_TOOL_DOMAIN_NAME) return false;
   const target = tools.find((t) => t.name === validName) ?? null;
   if (!target || needsConfirmation(target, call.args ?? {})) return false;
   return READ_ONLY_TOOL_NAMES.has(validName) || isToolCallReadOnly(target, call.args ?? {});
@@ -1214,10 +1392,11 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
   const now = options.now ?? new Date();
   const chatFn = options.chatFn ?? defaultChat;
   const isBackground = options.background === true;
+  const effectiveThreadId = isBackground ? null : normalizeTopicThreadId(options.threadId);
   const store = isBackground
     ? null
     : options.store === undefined
-      ? dbThreadStore
+      ? createTopicThreadStore(effectiveThreadId)
       : options.store === null
         ? null
         : options.store;
@@ -1228,8 +1407,9 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
       ? Math.max(0, Math.floor(options.turnBudgetMs))
       : TURN_BUDGET_MS;
   const unlimited = turnBudgetMs <= 0;
+  const lockKey = effectiveThreadId !== null ? `${userId}:t${effectiveThreadId}` : String(userId);
 
-  return withUserLock(userId, async () => {
+  return withUserLock(lockKey, async () => {
     const [profile, userPrefs, dbUser] = await Promise.all([
       options.profile ? Promise.resolve(options.profile) : loadAgentProfile(userId, now),
       loadUserPrefs(userId).catch((): UserPrefs => ({})),
@@ -1249,12 +1429,27 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
         : typeof userPrefs.ai?.temperature === 'number' && Number.isFinite(userPrefs.ai.temperature)
           ? userPrefs.ai.temperature
           : undefined;
+    const effectiveTopicRole: TopicRole | null = isBackground
+      ? null
+      : options.topicRole !== undefined
+        ? (options.topicRole ?? null)
+        : effectiveThreadId !== null
+          ? resolveTopicRole(userPrefs, effectiveThreadId)
+          : null;
+    const topicProfile = effectiveTopicRole ? resolveTopicProfile(effectiveTopicRole) : null;
+    const topicDirective = topicProfile
+      ? topicProfile.directiveByLocale[normalizeLocale(profile.locale, 'ru')]
+      : null;
     // Профиль заморожен на прогон: внутри цикла он не перечитывается, поэтому
     // включение скилла посреди прогона видно только следующему прогону.
     const appliedSkills = [...(profile.activeSkills ?? [])];
     const resolvedMode: AgentMode =
-      options.mode && options.mode !== 'auto' ? options.mode : detectMode(text);
-    const readOnly = options.toolAccess === 'read-only';
+      options.mode && options.mode !== 'auto'
+        ? options.mode
+        : topicProfile
+          ? topicProfile.mode
+          : detectMode(text);
+    const readOnly = options.toolAccess === 'read-only' || topicProfile?.toolAccess === 'read-only';
     const declaredTools = options.tools ?? listTools();
     // Read-only ход: право на запись отнимается физически — write-тулз нет ни в
     // спеках модели, ни в диспетчере вызовов, поэтому «незапрошенный» write
@@ -1263,33 +1458,30 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
     const filteredByAccess = readOnly
       ? declaredTools.filter((tool) => tool.effect.kind === 'read')
       : declaredTools;
-    const tools = isBackground
+    const allowedTools = isBackground
       ? filteredByAccess.filter(
           (tool) => tool.effect.kind !== 'destroy' && !BACKGROUND_FORBIDDEN_TOOLS.has(tool.name),
         )
       : filteredByAccess;
-    const toolSpecs: ProviderToolSpec[] = tools.map((tool) => {
-      // Без схемы инструмент остаётся вызываемым: пустой объект валиден.
-      const parameters = tool.schema ?? { type: 'object', properties: {} };
-      if (!requiresConfirmation(tool.effect) && typeof tool.confirmWhen !== 'function') {
-        return { name: tool.name, description: tool.description, parameters };
+    const tools: Tool[] = [];
+    const toolSpecs: ProviderToolSpec[] = [];
+    let loadDomainTool: Tool | null = null;
+    if (options.tools === undefined && topicProfile !== null) {
+      const surface = buildTopicToolSurface(allowedTools, topicProfile);
+      tools.push(...surface.initialTools);
+      toolSpecs.push(...surface.initialTools.map(toProviderToolSpec));
+      if (surface.hiddenDomains.length > 0) {
+        loadDomainTool = createLoadToolDomainTool(surface, tools, toolSpecs, readOnly);
+        tools.push(loadDomainTool);
+        toolSpecs.push(toProviderToolSpec(loadDomainTool));
       }
-      // Тулза с необратимым/массовым/условным эффектом получает поле подтверждения в
-      // самой схеме, чтобы модель видела требование, а не узнавала о нём из
-      // ошибки. Уже объявленное бизнес-правило тулзы не перезаписывается.
-      const properties = isRecord(parameters.properties) ? parameters.properties : {};
-      return {
-        name: tool.name,
-        description: tool.description,
-        parameters: {
-          ...parameters,
-          properties: {
-            ...properties,
-            confirm: properties.confirm ?? { type: 'boolean', description: CONFIRM_ARG_DESCRIPTION },
-          },
-        },
-      };
-    });
+    } else {
+      tools.push(...allowedTools);
+      toolSpecs.push(...allowedTools.map(toProviderToolSpec));
+    }
+    const allKnownTools: readonly Tool[] = loadDomainTool
+      ? [...allowedTools, loadDomainTool]
+      : allowedTools;
     const ctx: ToolContext = {
       userId,
       timezone: profile.timezone?.trim() || DEFAULT_TIMEZONE,
@@ -1302,7 +1494,7 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
     // В фоновом режиме интерактивный тред и подтверждения не затрагиваются.
     const turnState = isBackground
       ? { lastTurnAt: null, confirmation: null }
-      : await readAgentTurnState(userId, clock());
+      : await readAgentTurnState(userId, clock(), effectiveThreadId);
     const idleMs = idleSince(turnState.lastTurnAt, clock());
     const staleThread = idleMs !== null && idleMs >= THREAD_STALE_AFTER_MS;
     if (staleThread) {
@@ -1321,7 +1513,7 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
     const validatedBatch = rawBatch
       ? rawBatch.map((item): PendingConfirmationCall | null => {
           const tool =
-            tools.find((candidate) => candidate.name === normalizeToolName(item.name)) ?? null;
+            allowedTools.find((candidate) => candidate.name === normalizeToolName(item.name)) ?? null;
           if (!tool) return null;
           const cleanArgs = withoutConfirm(item.args);
           if (!needsConfirmation(tool, cleanArgs) && !isTrashDestroy(tool)) return null;
@@ -1334,7 +1526,7 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
         : null;
     const confirmationTool =
       rawConfirmation && !rawBatch
-        ? (tools.find((tool) => tool.name === normalizeToolName(rawConfirmation.name)) ?? null)
+        ? (allowedTools.find((tool) => tool.name === normalizeToolName(rawConfirmation.name)) ?? null)
         : null;
     const pendingConfirm =
       !isBackground &&
@@ -1364,7 +1556,7 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
       if (!pendingConfirm && text) {
         // Любая другая реплика — владелец занят другим: право на исполнение
         // сгорает, и «вспомнить» его моделью больше нельзя.
-        await patchAgentTurnState(userId, { confirmation: null });
+        await patchAgentTurnState(userId, { confirmation: null }, clock(), effectiveThreadId);
         // «Да» после TTL модель не исполняет: висячая сцена с вызовом ей не
         // отдаётся, иначе она сама повторит тулзу с `confirm: true`.
         staleYes = isAffirmativeReply(text);
@@ -1397,7 +1589,12 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
           // сбой записи не должен отнимать у пользователя готовый ответ
         }
       }
-      await patchAgentTurnState(userId, { lastTurnAt: new Date(clock()).toISOString() }, clock());
+      await patchAgentTurnState(
+        userId,
+        { lastTurnAt: new Date(clock()).toISOString() },
+        clock(),
+        effectiveThreadId,
+      );
       return {
         reply,
         mode: resolvedMode,
@@ -1410,7 +1607,7 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
 
     let working: AgentMessage[] = [...stored, { role: 'user', content: text }];
     const executiveOverload = evaluateExecutiveOverload({
-      lowStimulationMode: profile.lowStimulationMode,
+      lowStimulationMode: Boolean(profile.lowStimulationMode || topicProfile?.lowStimulationMode),
       timezone: profile.timezone?.trim() || DEFAULT_TIMEZONE,
       now,
       overdueTaskCount: profile.overdueTaskCount,
@@ -1527,8 +1724,8 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
         const args = call.args ?? {};
         await notifyProgress({ stage: 'tool', step: 1, tool: call.name });
         await traceTurn({ stage: 'tool', tool: call.name });
-        const outcome = await runTool(call.name, args, ctx, tools);
-        const replayedTool = tools.find((tool) => tool.name === call.name) ?? null;
+        const outcome = await runTool(call.name, args, ctx, allowedTools);
+        const replayedTool = allowedTools.find((tool) => tool.name === call.name) ?? null;
         if (outcome.ok && isTrashDestroy(replayedTool)) {
           trashDestroyCount += 1;
         }
@@ -1560,7 +1757,7 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
       }
       // Подтверждение одноразовое: исполненное или отказавшее — оно больше не
       // ждёт ответа. Дальше модель видит результат и отвечает словами.
-      await patchAgentTurnState(userId, { confirmation: null });
+      await patchAgentTurnState(userId, { confirmation: null }, clock(), effectiveThreadId);
     }
 
     const registerTurnSignature = (
@@ -1633,7 +1830,7 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
         deadlineHit = true;
         deadlineCause = 'budget';
         stopReason = 'step_limit';
-        reply = deadlineReply(steps, tools, profile.locale);
+        reply = deadlineReply(steps, allKnownTools, profile.locale);
         break;
       }
       const prepared = sanitizeThread(working);
@@ -1658,6 +1855,7 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
         now,
         executiveOverload,
         talkMode: Boolean(options.talkMode),
+        topicDirective,
       });
       // Read-only ход проговаривает ограничение модели: тулсета для записи нет,
       // и модель обязана сказать об этом честно, а не имитировать действие.
@@ -1679,7 +1877,7 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
           ...(effectiveTemperature !== undefined ? { temperature: effectiveTemperature } : {}),
           systemPrompt,
           messages: toProviderMessages(prepared),
-          tools: toolSpecs,
+          tools: [...toolSpecs],
           purpose: 'agent',
         });
         slowestModelCallMs = Math.max(slowestModelCallMs, clock() - callStartedAt);
@@ -1758,7 +1956,6 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
           ...(calls.length > 0 ? { meta: toolCallsMeta(calls) } : {}),
         });
 
-        const available = tools.map((tool) => tool.name).join(', ') || '—';
         const recordOutcome = (call: ThreadToolCall, outcome: ToolOutcome): void => {
           if (outcome.unexpected === true) unexpectedTools.add(call.name);
           const observation = toolObservation(outcome, call.name);
@@ -1922,7 +2119,7 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
             : {
                 ok: false,
                 unexpected: true,
-                content: `Имя инструмента не распознано: «${call.name || 'пусто'}». Доступные инструменты: ${available}.`,
+                content: `Имя инструмента не распознано: «${call.name || 'пусто'}». Доступные инструменты: ${tools.map((tool) => tool.name).join(', ') || '—'}.`,
               };
           if (outcome.ok && isTrashDestroy(target)) {
             trashDestroyCount += 1;
@@ -1932,7 +2129,7 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
 
         if (deadlineHit) {
           stopReason = 'step_limit';
-          reply = deadlineReply(steps, tools, profile.locale);
+          reply = deadlineReply(steps, allKnownTools, profile.locale);
           break;
         }
 
@@ -1966,6 +2163,7 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
               },
             },
             clock(),
+            effectiveThreadId,
           );
           break;
         }
@@ -2006,7 +2204,7 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
         deadlineHit = true;
         deadlineCause = 'tools-skipped';
         stopReason = 'step_limit';
-        reply = deadlineReply(steps, tools, profile.locale);
+        reply = deadlineReply(steps, allKnownTools, profile.locale);
         break;
       }
 
@@ -2083,6 +2281,7 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
             },
           },
           clock(),
+          effectiveThreadId,
         );
         break;
       }
@@ -2148,6 +2347,7 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
           now,
           executiveOverload,
           talkMode: Boolean(options.talkMode),
+          topicDirective,
         })}${readOnly ? `\n\n${READ_ONLY_DIRECTIVE}` : ''}${options.backgroundDirective?.trim() ? `\n\n${options.backgroundDirective.trim()}` : ''}\n\n${FINAL_SYNTHESIS_DIRECTIVE}`;
 
         const synthIndicatorOpen = await notifyProgress({ stage: 'model', step: iteration });
@@ -2225,7 +2425,12 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
     // считает старую инструкцию живой. Считается вместе с `turn_trace`, но в
     // своём ключе — диагностика не имеет права влиять на поведение.
     if (!isBackground) {
-      await patchAgentTurnState(userId, { lastTurnAt: new Date(clock()).toISOString() }, clock());
+      await patchAgentTurnState(
+        userId,
+        { lastTurnAt: new Date(clock()).toISOString() },
+        clock(),
+        effectiveThreadId,
+      );
     }
 
     // Крошка хода: последняя метка — «ответ собран и тред сохранён». Если её нет

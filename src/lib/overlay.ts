@@ -52,6 +52,10 @@ export interface OverlayFeatures {
    * `checkAccess` to unknown users, and only `overlay/manifest.json` can set it.
    */
   publicOpenAccess?: boolean;
+  /** Показывать ли кнопки настройки 5 комнат (`topics:setup`) в `/help` и финале онбординга. */
+  topicsUiHints?: boolean;
+  /** Показывать ли кнопку `/whatsnew` в `/help` и включать ли разовый авто-показ релиза. */
+  autoWhatsNew?: boolean;
 }
 
 /**
@@ -64,6 +68,20 @@ export function isPublicOpenAccessEnabled(
   features: OverlayFeatures = getOverlay().manifest.features,
 ): boolean {
   return features.publicOpenAccess === true;
+}
+
+/** True only for a literal `topicsUiHints: true` in the active overlay. */
+export function isTopicsUiHintsEnabled(
+  features: OverlayFeatures = getOverlay().manifest.features,
+): boolean {
+  return features.topicsUiHints === true;
+}
+
+/** True only for a literal `autoWhatsNew: true` in the active overlay. */
+export function isAutoWhatsNewEnabled(
+  features: OverlayFeatures = getOverlay().manifest.features,
+): boolean {
+  return features.autoWhatsNew === true;
 }
 
 export interface OverlayAccountAlias {

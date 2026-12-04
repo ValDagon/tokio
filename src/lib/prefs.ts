@@ -22,6 +22,15 @@ import {
   type OverlayManifest,
 } from './overlay.js';
 import { parseProviderId, type ProviderId } from './provider/index.js';
+import {
+  TOPIC_ROLES,
+  isTopicRole,
+  normalizeTopicThreadId,
+  type TopicBinding,
+  type TopicRole,
+  type TopicRoutineTarget,
+  type TopicsPrefs,
+} from './topics.js';
 import type { LocaleCode } from './types.js';
 import { nowIso, parseTimeOfDay, truncate, zonedParts } from './utils.js';
 
@@ -266,6 +275,7 @@ export interface CustomRoutine {
   prompt?: string;
   toolAccess?: RoutineToolAccess;
   respectQuietHours?: boolean;
+  topicRole?: TopicRoutineTarget;
   updatedAt: string;
 }
 
@@ -309,6 +319,7 @@ export interface UserPrefs {
   finance?: FinancePrefs;
   diary?: DiaryPrefs;
   miniapp?: MiniAppPrefs;
+  topics?: TopicsPrefs;
 }
 
 export interface SettingsSnapshotState {
@@ -355,8 +366,9 @@ export function userPrefsHistoryKey(userId: number): string {
   return `user_prefs_history:v1:${userId}`;
 }
 
-export function talkModeKvKey(userId: number): string {
-  return `talk_mode:v1:${userId}`;
+export function talkModeKvKey(userId: number, threadId?: number | null): string {
+  const tid = normalizeTopicThreadId(threadId);
+  return tid !== null ? `talk_mode:v1:${userId}:t${tid}` : `talk_mode:v1:${userId}`;
 }
 
 export function routineRunKey(userId: number, routineId: string, triggerDayKey: string): string {
@@ -826,6 +838,14 @@ function normalizeCustomRoutines(raw: unknown): Record<string, CustomRoutine> | 
     }
 
     const respectQuietHours = item.respectQuietHours !== false;
+    const rawTopicRole =
+      typeof item.topicRole === 'string' ? item.topicRole.trim().toLowerCase() : '';
+    const topicRole: TopicRoutineTarget | undefined =
+      rawTopicRole === 'general'
+        ? 'general'
+        : isTopicRole(rawTopicRole)
+          ? rawTopicRole
+          : undefined;
     const updatedAt =
       typeof item.updatedAt === 'string' && item.updatedAt.trim()
         ? item.updatedAt.trim()
@@ -848,6 +868,7 @@ function normalizeCustomRoutines(raw: unknown): Record<string, CustomRoutine> | 
       ...(prompt ? { prompt } : {}),
       ...(toolAccess ? { toolAccess } : {}),
       ...(respectQuietHours ? {} : { respectQuietHours: false }),
+      ...(topicRole ? { topicRole } : {}),
       updatedAt,
     };
     total += 1;
@@ -946,6 +967,44 @@ export function normalizeMiniAppPrefs(raw: unknown): MiniAppPrefs | undefined {
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
+export function normalizeTopicsPrefs(raw: unknown): TopicsPrefs | undefined {
+  if (!isRecord(raw)) return undefined;
+  const out: TopicsPrefs = {};
+
+  if (isRecord(raw.bindings)) {
+    const bindings: Partial<Record<TopicRole, TopicBinding>> = {};
+    for (const role of TOPIC_ROLES) {
+      const entry = raw.bindings[role];
+      if (!isRecord(entry)) continue;
+      const threadId = normalizeTopicThreadId(
+        typeof entry.threadId === 'number' ? entry.threadId : Number(entry.threadId),
+      );
+      if (threadId === null) continue;
+      const rawName = typeof entry.name === 'string' ? entry.name.replace(/[\r\n]+/g, ' ').trim() : '';
+      const name = truncate(rawName, 128);
+      if (!name) continue;
+      const createdAt =
+        typeof entry.createdAt === 'string' && entry.createdAt.trim()
+          ? entry.createdAt.trim()
+          : undefined;
+      bindings[role] = {
+        threadId,
+        name,
+        ...(createdAt ? { createdAt } : {}),
+      };
+    }
+    if (Object.keys(bindings).length > 0) {
+      out.bindings = bindings;
+    }
+  }
+
+  if (typeof raw.routeProactivePushes === 'boolean') {
+    out.routeProactivePushes = raw.routeProactivePushes;
+  }
+
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 function normalizePrefsWithoutPresets(raw: unknown): Omit<UserPrefs, 'presets'> {
   if (!isRecord(raw)) return {};
   const out: Omit<UserPrefs, 'presets'> = {};
@@ -965,6 +1024,8 @@ function normalizePrefsWithoutPresets(raw: unknown): Omit<UserPrefs, 'presets'> 
   if (diary) out.diary = diary;
   const miniapp = normalizeMiniAppPrefs(raw.miniapp);
   if (miniapp) out.miniapp = miniapp;
+  const topics = normalizeTopicsPrefs(raw.topics);
+  if (topics) out.topics = topics;
   return out;
 }
 
@@ -2154,8 +2215,9 @@ export interface TalkModeStatus {
 export async function getTalkModeStatus(
   userId: number,
   nowMs: number = Date.now(),
+  threadId: number | null = null,
 ): Promise<TalkModeStatus> {
-  const raw = await kvGet(talkModeKvKey(userId));
+  const raw = await kvGet(talkModeKvKey(userId, threadId));
   if (!raw) return { active: false, expiresAt: null, remainingMinutes: 0 };
   try {
     const parsed = JSON.parse(raw) as { until?: unknown };
@@ -2175,8 +2237,9 @@ export async function getTalkModeStatus(
 export async function isTalkModeActive(
   userId: number,
   nowMs: number = Date.now(),
+  threadId: number | null = null,
 ): Promise<boolean> {
-  const status = await getTalkModeStatus(userId, nowMs);
+  const status = await getTalkModeStatus(userId, nowMs, threadId);
   return status.active;
 }
 
@@ -2184,16 +2247,20 @@ export async function enableTalkMode(
   userId: number,
   nowMs: number = Date.now(),
   ttlMs: number = TALK_MODE_TTL_MS,
+  threadId: number | null = null,
 ): Promise<number> {
   const safeTtlMs = Math.min(
     MAX_TALK_MODE_TTL_MINUTES * 60_000,
     Math.max(MIN_TALK_MODE_TTL_MINUTES * 60_000, Math.trunc(ttlMs)),
   );
   const until = nowMs + safeTtlMs;
-  await kvSet(talkModeKvKey(userId), JSON.stringify({ until }));
+  await kvSet(talkModeKvKey(userId, threadId), JSON.stringify({ until }));
   return until;
 }
 
-export async function disableTalkMode(userId: number): Promise<void> {
-  await kvDelete(talkModeKvKey(userId));
+export async function disableTalkMode(
+  userId: number,
+  threadId: number | null = null,
+): Promise<void> {
+  await kvDelete(talkModeKvKey(userId, threadId));
 }

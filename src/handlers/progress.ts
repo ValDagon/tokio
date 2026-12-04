@@ -109,6 +109,7 @@ const TOOL_LABELS: Record<string, string> = {
   // Память
   remember_rule: 'Запоминаю правило',
   synthesize_life_context: 'Собираю картину',
+  load_tool_domain: 'Подключаю инструменты раздела',
 };
 
 /** Строка прогресса для стадии: «⏳ Думаю…» или «⏳ Считаю расходы…». */

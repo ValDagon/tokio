@@ -1,5 +1,6 @@
 import { getTool, isToolCallReadOnly } from '../src/lib/agent/registry.js';
 import { agentTools } from '../src/lib/agent/tools/index.js';
+import { LOAD_TOOL_DOMAIN_NAME } from '../src/lib/topics.js';
 import type { AgentRunResult } from '../src/lib/agent/engine.js';
 import { chat, parseJsonContent } from '../src/lib/gemini.js';
 import { getSqlite } from '../tests/mocks/sdk.js';
@@ -55,7 +56,7 @@ function escapeRegExp(value: string): string {
 }
 
 const RAW_TOOL_NAMES = Array.from(
-  new Set(agentTools.map((tool) => tool.name).filter(Boolean)),
+  new Set([LOAD_TOOL_DOMAIN_NAME, ...agentTools.map((tool) => tool.name)].filter(Boolean)),
 ).sort((a, b) => b.length - a.length);
 
 const RAW_TOOL_NAME_RE =
@@ -162,7 +163,12 @@ export function extractToolsCalled(result: AgentRunResult): ToolCallSummary[] {
     const name = step.action.name;
     const args = step.action.args ?? {};
     const tool = getTool(name);
-    const readOnly = tool ? isToolCallReadOnly(tool, args) : false;
+    const readOnly =
+      name === LOAD_TOOL_DOMAIN_NAME
+        ? true
+        : tool
+          ? isToolCallReadOnly(tool, args)
+          : false;
     calls.push({ name, args, ok: step.ok, readOnly });
   }
   return calls;
@@ -298,6 +304,18 @@ export function gradeCodeExpectations(
     if (!hit) {
       failures.push(
         `Expected at least one of [${expect.expectedAnyTool.join(', ')}], got [${toolsCalled.map((c) => c.name).join(', ') || 'none'}]`,
+      );
+    }
+  }
+
+  if (expect.expectedAllTools && expect.expectedAllTools.length > 0) {
+    const called = new Set(toolsCalled.map((call) => call.name.toLowerCase()));
+    const missing = expect.expectedAllTools.filter(
+      (name) => !called.has(name.trim().toLowerCase()),
+    );
+    if (missing.length > 0) {
+      failures.push(
+        `Expected all of [${expect.expectedAllTools.join(', ')}], missing [${missing.join(', ')}] (got [${toolsCalled.map((c) => c.name).join(', ') || 'none'}])`,
       );
     }
   }

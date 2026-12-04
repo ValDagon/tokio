@@ -471,7 +471,13 @@ export const AGENT_TURN_KEY_PREFIX = 'agent_turn:v1:';
  */
 export const PENDING_CONFIRM_TTL_MS = 30 * 60_000;
 
-const agentTurnKey = (userId: number): string => `${AGENT_TURN_KEY_PREFIX}${Number(userId)}`;
+const agentTurnKey = (userId: number, threadId?: number | null): string => {
+  const tid =
+    typeof threadId === 'number' && Number.isInteger(threadId) && threadId > 0 ? threadId : null;
+  return tid !== null
+    ? `${AGENT_TURN_KEY_PREFIX}${Number(userId)}:t${tid}`
+    : `${AGENT_TURN_KEY_PREFIX}${Number(userId)}`;
+};
 
 const DANGEROUS_RECORD_KEYS: ReadonlySet<string> = new Set([
   '__proto__',
@@ -533,9 +539,16 @@ function parseLastTurnAt(raw: unknown): IsoTimestamp | null {
  * молчаливое исполнение старого удаления невозможно, даже если запись осталась
  * в `kv` (следующая запись штатно её затрёт — `patchAgentTurnState`).
  */
-export async function readAgentTurnState(userId: number, nowMs: number): Promise<AgentTurnState> {
+export async function readAgentTurnState(
+  userId: number,
+  nowMs: number,
+  threadId?: number | null,
+): Promise<AgentTurnState> {
   try {
-    const raw = await kvGetJson<Record<string, unknown> | null>(agentTurnKey(userId), null);
+    const raw = await kvGetJson<Record<string, unknown> | null>(
+      agentTurnKey(userId, threadId),
+      null,
+    );
     return {
       lastTurnAt: parseLastTurnAt(raw?.lastTurnAt),
       confirmation: freshConfirmation(raw?.confirmation, nowMs),
@@ -565,13 +578,15 @@ export async function patchAgentTurnState(
   userId: number,
   patch: { lastTurnAt?: IsoTimestamp; confirmation?: PendingConfirmation | null },
   nowMs: number = Date.now(),
+  threadId?: number | null,
 ): Promise<void> {
   try {
-    const current = await kvGetJson<Record<string, unknown> | null>(agentTurnKey(userId), null);
+    const key = agentTurnKey(userId, threadId);
+    const current = await kvGetJson<Record<string, unknown> | null>(key, null);
     const lastTurnAt = patch.lastTurnAt !== undefined ? patch.lastTurnAt : parseLastTurnAt(current?.lastTurnAt);
     const confirmation =
       patch.confirmation !== undefined ? patch.confirmation : freshConfirmation(current?.confirmation, nowMs);
-    await kvSetJson(agentTurnKey(userId), { lastTurnAt, confirmation });
+    await kvSetJson(key, { lastTurnAt, confirmation });
   } catch {
     // состояние хода — вспомогательное хранилище, а не часть ответа
   }

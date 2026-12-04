@@ -46,7 +46,7 @@
  * `morning_digest:<user_id>:<YYYY-MM-DD>`.
  */
 
-import { api, BotApiError } from 'sdk';
+import { BotApiError } from 'sdk';
 
 import {
   DEFAULT_REMINDERS_PER_PASS,
@@ -69,6 +69,7 @@ import {
 } from './digest.js';
 import { formatTelegramTime, markdownToTelegramHtml, splitMessageChunks } from './markdown.js';
 import { isInQuietHours, loadUserPrefs, type UserPrefs } from './prefs.js';
+import { resolveThreadIdForRole, sendTopicMessage } from './topics.js';
 import {
   addDays,
   dateKey,
@@ -162,15 +163,19 @@ export async function deliverDueReminders(
   if (due.length === 0) return { ...empty, expired };
 
   const chatId = options.chatId ?? userId;
-  const timeZone = (await getUser(userId))?.timezone ?? 'Europe/Berlin';
+  const [user, prefs] = await Promise.all([
+    getUser(userId),
+    loadUserPrefs(userId).catch((): UserPrefs => ({})),
+  ]);
+  const timeZone = user?.timezone ?? 'Europe/Berlin';
+  const targetThreadId = resolveThreadIdForRole(prefs, 'focus');
 
   const result: ReminderDeliveryResult = { delivered: 0, expired, failed: 0, taskIds: [] };
 
   for (const task of due) {
     if (!(await claimReminder(userId, task.id, now))) continue; // уже забрал другой проход
     try {
-      await api.sendMessage({
-        chat_id: chatId,
+      await sendTopicMessage(chatId, targetThreadId, {
         text: buildReminderText(task, timeZone),
         parse_mode: 'HTML',
         reply_markup: buildReminderKeyboard(task.id),
@@ -376,6 +381,7 @@ export async function deliverLiabilityWarnings(
 
   const today = todayInZone(now, timeZone);
   const chatId = options.chatId ?? userId;
+  const targetThreadId = resolveThreadIdForRole(prefs, 'finance');
   const result: LiabilityWarningResult = { ...empty, liabilityIds: [] };
 
   for (const liability of liabilities) {
@@ -406,8 +412,7 @@ export async function deliverLiabilityWarnings(
       continue;
     }
     try {
-      await api.sendMessage({
-        chat_id: chatId,
+      await sendTopicMessage(chatId, targetThreadId, {
         text: buildLiabilityWarningText(liability, payment),
         parse_mode: 'HTML',
         reply_markup: buildLiabilityWarningKeyboard(),
@@ -527,9 +532,9 @@ export async function deliverLiabilityReview(
 
   if (items.length === 0) return { ...empty, skipped };
 
+  const targetThreadId = resolveThreadIdForRole(prefs, 'finance');
   try {
-    await api.sendMessage({
-      chat_id: options.chatId ?? userId,
+    await sendTopicMessage(options.chatId ?? userId, targetThreadId, {
       text: buildLiabilityReviewMessage(items),
       parse_mode: 'HTML',
       reply_markup: buildLiabilityReviewKeyboard(items),
@@ -678,6 +683,7 @@ export async function deliverMedicationReminders(
   if (due.length === 0) return empty;
 
   const chatId = options.chatId ?? userId;
+  const targetThreadId = resolveThreadIdForRole(prefs, 'focus');
   const result: MedicationReminderResult = { ...empty, medicationIds: [] };
 
   for (const { dose, dayKey } of due) {
@@ -692,8 +698,7 @@ export async function deliverMedicationReminders(
       continue;
     }
     try {
-      await api.sendMessage({
-        chat_id: chatId,
+      await sendTopicMessage(chatId, targetThreadId, {
         text: buildMedicationReminderText(dose),
         parse_mode: 'HTML',
         reply_markup: buildMedicationReminderKeyboard(dose.medication.id, dose.scheduledTime),
@@ -848,6 +853,7 @@ export async function deliverMorningDigest(
   if (!claimed) return { ...empty, skipped: 1 };
 
   const chatId = options.chatId ?? userId;
+  const targetThreadId = resolveThreadIdForRole(prefs, 'focus');
   // Сводка не ограничена по длине (препараты, финансы, идея), а Telegram рвёт
   // сообщение на 4096 символах: режем тем же конвейером, что `/digest`. Кнопка
   // уходит только под последним чанком, как в `safeSendMessage`.
@@ -855,8 +861,7 @@ export async function deliverMorningDigest(
   let sentChunks = 0;
   try {
     for (let index = 0; index < chunks.length; index += 1) {
-      await api.sendMessage({
-        chat_id: chatId,
+      await sendTopicMessage(chatId, targetThreadId, {
         text: chunks[index] as string,
         parse_mode: 'HTML',
         ...(index === chunks.length - 1 ? { reply_markup: BACKUP_INLINE_KEYBOARD } : {}),

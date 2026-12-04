@@ -31,10 +31,18 @@ import { CUSTOM_INSTRUCTIONS_SLUG, MAX_REPLY_CONTEXT_CHARS, formatAgentQueryWith
 import { isLlmErrorReply, runAgent } from '../lib/agent/engine';
 import { exportUserData, stringifyBackup } from '../lib/backup';
 import { runNightlyConsolidation } from '../lib/consolidation';
-import { clearThread } from '../lib/dal/agentState';
 import { getChapter } from '../lib/dal/docs';
 import { deleteTransaction, getLiability, rollbackLiabilityPayment } from '../lib/dal/finances';
-import { kvGet, kvSet, liabilityReviewKey, type LiabilityReviewDecision } from '../lib/dal/misc';
+import {
+  kvDelete,
+  kvGet,
+  kvGetJson,
+  kvSet,
+  kvSetJson,
+  liabilityReviewKey,
+  patchAgentTurnState,
+  type LiabilityReviewDecision,
+} from '../lib/dal/misc';
 import { getMedication, skipMedication, takeMedication } from '../lib/dal/medications';
 import { deleteNote, getNote, listNotes } from '../lib/dal/notes';
 import {
@@ -91,6 +99,8 @@ import {
   retryVoiceRecovery,
 } from './ingest';
 import {
+  CURRENT_RELEASE_CUTOFF_ISO,
+  CURRENT_RELEASE_ID,
   balanceSummary,
   debtsSummary,
   diagnosticsReply,
@@ -98,9 +108,27 @@ import {
   medsSummary,
   quickSummary,
   tasksSummary,
+  whatsNewBroadcastKey,
+  whatsNewSeenKey,
+  whatsNewText,
 } from '../lib/summary';
 import type { NoteRow } from '../lib/types';
-import { truncate, zonedParts } from '../lib/utils';
+import { loadUserPrefs, saveUserPrefs, type UserPrefs } from '../lib/prefs';
+import {
+  TOPIC_PRESETS,
+  TOPIC_ROLES,
+  createTopicThreadStore,
+  isIgnoredBotOrServiceMessage,
+  isTopicsDisabledError,
+  normalizeTopicThreadId,
+  parseTopicRole,
+  resolveThreadIdForRole,
+  resolveTopicProfile,
+  resolveTopicRole,
+  sendTopicMessage,
+  type TopicRole,
+} from '../lib/topics';
+import { nowIso, truncate, zonedParts } from '../lib/utils';
 
 import { escapeAmpLtGt, markdownToTelegramHtml, safeAnswer, safeEdit, signalChatAction } from './formatting';
 import { startTurnProgress } from './progress';
@@ -150,10 +178,17 @@ import {
   type OnboardingStep,
 } from './onboarding';
 import { getConfig } from '../lib/config';
-import { getUser, updateUser } from '../lib/dal/users';
+import { getUser, listAllUsers, updateUser } from '../lib/dal/users';
 import { getAllKeyboardLabels, normalizeLocale, SUPPORTED_LOCALES, t, type LocaleCode } from '../lib/i18n';
-import { getAssistantName, getDefaultPersonaStyle, getOverlay, getOverlaySkills } from '../lib/overlay';
-import { deferReplyNotice, endReplyTurn } from '../lib/reply_turn';
+import {
+  getAssistantName,
+  getDefaultPersonaStyle,
+  getOverlay,
+  getOverlaySkills,
+  isAutoWhatsNewEnabled,
+  isTopicsUiHintsEnabled,
+} from '../lib/overlay';
+import { currentReplyThreadId, deferReplyNotice, endReplyTurn } from '../lib/reply_turn';
 import { checkSpendLimit, SPEND_LIMIT_EXCEEDED_MESSAGE } from '../lib/billing';
 import { decryptByok, encryptByok, hasSecureRandom, looksLikeApiKey } from '../lib/crypto';
 import { normalizeApiKey } from '../lib/gemini';
@@ -289,6 +324,8 @@ export interface IngestContext {
   source?: 'text' | 'voice' | 'photo';
   /** Момент старта пайплайна до STT/подготовки, мс (для расчёта оставшегося бюджета хода). */
   startedAtMs?: number;
+  /** Ветка Forum Topics (`null`/undefined — General). */
+  threadId?: number | null;
 }
 
 export type TextIngestHandler = (ctx: IngestContext) => Promise<void>;
@@ -326,6 +363,8 @@ export interface CallbackContext {
   /** Полные `callback_data`. */
   data: string;
   firstName?: string;
+  /** Ветка Forum Topics, из которой нажата кнопка (`null` для General). */
+  threadId?: number | null;
 }
 
 export type CallbackHandler = (ctx: CallbackContext) => Promise<void>;
@@ -468,12 +507,19 @@ async function answerCallback(
  * Не использовать для подтверждения отката платежа: он остаётся обычным ответом,
  * чтобы след сохранялся в логе.
  */
-async function confirmCallback(callbackId: string, chatId: number, text: string): Promise<void> {
+async function confirmCallback(
+  callbackId: string,
+  chatId: number,
+  text: string,
+  threadId: number | null = currentReplyThreadId(),
+): Promise<void> {
+  const tid = normalizeTopicThreadId(threadId);
   try {
     await api.sendMessage({
       chat_id: chatId,
       text,
       ephemeral_message_parameters: { callback_query_id: callbackId },
+      ...(tid !== null ? { message_thread_id: tid } : {}),
     });
   } catch {
     await answerCallback(callbackId, text);
@@ -708,7 +754,14 @@ async function handleHelp(userId: number, chatId: number): Promise<void> {
   const user = await getUser(userId);
   const overlay = getOverlay();
   const locale = normalizeLocale(user?.language, overlay.manifest.defaultLocale);
+  const prefs = await loadUserPrefs(userId).catch((): UserPrefs => ({}));
   const rows: InlineKeyboardMarkup['inline_keyboard'] = [];
+  if (isTopicsUiHintsEnabled(overlay.manifest.features) && !hasAllTopicBindings(prefs)) {
+    rows.push([{ text: t(locale, 'help.btnSetupTopics'), callback_data: 'topics:setup' }]);
+  }
+  if (isAutoWhatsNewEnabled(overlay.manifest.features)) {
+    rows.push([{ text: t(locale, 'help.btnWhatsNew'), callback_data: 'whatsnew:show' }]);
+  }
   if (overlay.manifest.features.onboardingWizard) {
     rows.push([{ text: t(locale, 'help.btnRestartOnboarding'), callback_data: 'onboard:restart' }]);
   }
@@ -901,12 +954,19 @@ async function handleConsolidate(userId: number, chatId: number): Promise<void> 
   }
 }
 
-async function handleReset(userId: number, chatId: number): Promise<void> {
-  await clearThread(userId);
+async function handleReset(
+  userId: number,
+  chatId: number,
+  threadId: number | null = currentReplyThreadId(),
+): Promise<void> {
+  const tid = normalizeTopicThreadId(threadId);
+  await createTopicThreadStore(tid).clear(userId);
+  await patchAgentTurnState(userId, { confirmation: null }, Date.now(), tid);
   const locale = await loadUserLocale(userId);
   await safeAnswer(chatId, RESET_TEXT, {
     replyMarkup: getMainKeyboard(locale),
     keepReplyKeyboard: true,
+    threadId: tid,
   });
 }
 
@@ -988,7 +1048,12 @@ function toSafeEditMarkdownHtml(markdown: string): string {
   return truncateSafeEscapedHtml(escapeAmpLtGt(capped), 3500);
 }
 
-async function defaultAgentTriage(userId: number, chatId: number): Promise<TriageOutcome> {
+async function defaultAgentTriage(
+  userId: number,
+  chatId: number,
+  threadId: number | null = currentReplyThreadId(),
+): Promise<TriageOutcome> {
+  const tid = normalizeTopicThreadId(threadId);
   const pending = await unprocessedNotes(userId, 20);
   if (pending.length === 0) {
     return { count: 0, text: TRIAGE_EMPTY_TEXT };
@@ -1010,19 +1075,25 @@ async function defaultAgentTriage(userId: number, chatId: number): Promise<Triag
     throw new Error(SPEND_LIMIT_EXCEEDED_MESSAGE);
   }
 
-  const result = await runAgent({ userId, text: prompt });
+  const result = await runAgent({
+    userId,
+    text: prompt,
+    threadId: tid,
+    store: createTopicThreadStore(tid),
+  });
   if (isLlmErrorReply(result.reply)) throw new Error(result.reply);
   return { count: pending.length, text: toSafeEditMarkdownHtml(result.reply) };
 }
 
 async function handleTriage(userId: number, chatId: number): Promise<void> {
+  const tid = currentReplyThreadId();
   await sendTyping(chatId);
   const statusId = messageIdOf(await safeAnswer(chatId, TRIAGE_STATUS_TEXT));
 
   try {
     const outcome = seams.triage
       ? await seams.triage(userId)
-      : await defaultAgentTriage(userId, chatId);
+      : await defaultAgentTriage(userId, chatId, tid);
     if (!outcome) {
       if (statusId !== null) await safeEdit(chatId, statusId, TRIAGE_UNAVAILABLE_TEXT);
       return;
@@ -1066,24 +1137,29 @@ async function handleAsk(
   chatId: number,
   query: string,
   replyContext?: string,
+  threadId: number | null = currentReplyThreadId(),
 ): Promise<void> {
+  const tid = normalizeTopicThreadId(threadId);
   const effectiveQuery = query
     ? formatAgentQueryWithReply(query, replyContext)
     : replyContext
       ? formatAgentQueryWithReply('Разбери это сообщение и помоги по сути.', replyContext)
       : '';
   if (!effectiveQuery) {
-    await safeAnswer(chatId, ASK_HINT_TEXT, { replyMarkup: getMainKeyboard() });
+    await safeAnswer(chatId, ASK_HINT_TEXT, { replyMarkup: getMainKeyboard(), threadId: tid });
     return;
   }
 
   const spend = await checkSpendLimit(userId);
   if (!spend.allowed) {
-    await safeAnswer(chatId, SPEND_LIMIT_EXCEEDED_MESSAGE, { replyMarkup: getMainKeyboard() });
+    await safeAnswer(chatId, SPEND_LIMIT_EXCEEDED_MESSAGE, {
+      replyMarkup: getMainKeyboard(),
+      threadId: tid,
+    });
     return;
   }
 
-  const progress = startTurnProgress({ chatId, userId });
+  const progress = startTurnProgress({ chatId, userId, threadId: tid });
   await progress.begin();
   try {
     if (seams.agent) {
@@ -1092,36 +1168,47 @@ async function handleAsk(
       // ответ (сводка, напоминание), извинение уже не нужно (lib/reply_turn.ts).
       // Индикатор при этом просто исчезает: строка не висит и не спорит с ответом.
       if (isLlmErrorReply(reply)) {
-        if (deferReplyNotice(chatId, reply)) return;
+        if (deferReplyNotice(chatId, reply, tid)) return;
         if (await progress.fail(reply)) return;
-        await safeAnswer(chatId, reply, { replyMarkup: getMainKeyboard() });
+        await safeAnswer(chatId, reply, { replyMarkup: getMainKeyboard(), threadId: tid });
         return;
       }
-      await safeAnswer(chatId, reply, { replyMarkup: getMainKeyboard() });
+      await safeAnswer(chatId, reply, { replyMarkup: getMainKeyboard(), threadId: tid });
       return;
     }
 
-    const locale = await loadUserLocale(userId);
+    const [locale, userPrefs] = await Promise.all([
+      loadUserLocale(userId),
+      loadUserPrefs(userId).catch((): UserPrefs => ({})),
+    ]);
+    const topicRole = resolveTopicRole(userPrefs, tid);
+    const topicProfile = topicRole ? resolveTopicProfile(topicRole) : null;
     const result = await runAgent({
       userId,
       text: effectiveQuery,
       onProgress: progress.onProgress,
+      threadId: tid,
+      store: createTopicThreadStore(tid),
+      ...(topicRole ? { topicRole } : {}),
+      ...(topicProfile ? { mode: topicProfile.mode, toolAccess: topicProfile.toolAccess } : {}),
     });
     if (isLlmErrorReply(result.reply)) {
-      if (deferReplyNotice(chatId, result.reply)) return;
+      if (deferReplyNotice(chatId, result.reply, tid)) return;
       if (await progress.fail(result.reply)) return;
       await safeAnswer(chatId, result.reply, {
         replyMarkup: buildAgentDeepLinkKeyboard(result.steps, locale) ?? getMainKeyboard(locale),
+        threadId: tid,
       });
       return;
     }
     await safeAnswer(chatId, result.reply, {
       replyMarkup: buildAgentDeepLinkKeyboard(result.steps, locale) ?? getMainKeyboard(locale),
+      threadId: tid,
     });
   } catch (error) {
     const text = `⚠️ Ошибка агента: ${errorText(error)}`;
     if (await progress.fail(text)) return;
-    await safeAnswer(chatId, text, { replyMarkup: getMainKeyboard() });
+    await safeAnswer(chatId, text, { replyMarkup: getMainKeyboard(), threadId: tid });
   } finally {
     // Строка гасится на любом выходе; после `fail()` она уже закрыта.
     await progress.finish();
@@ -1403,16 +1490,250 @@ const handleByokSlash: CommandHandler = (u, c) => handleByok(u, c, '');
 const handleSkillsSlash: CommandHandler = (u, c) => handleSkills(u, c, '/skills');
 const handleLearnSlash: CommandHandler = (u, c) => handleLearn(u, c, '/learn');
 const handleTalkSlash: CommandHandler = (u, c) => handleTalk(u, c, '/talk');
+const handleTopicsSlash: CommandHandler = (u, c) => handleTopics(u, c, '/topics');
+const handleWhatsNewSlash: CommandHandler = (u, c) => handleWhatsNew(u, c, '/whatsnew');
 
-async function handleTalk(userId: number, chatId: number, rawText: string): Promise<void> {
+function hasAllTopicBindings(prefs: UserPrefs | null | undefined): boolean {
+  const bindings = prefs?.topics?.bindings;
+  if (!bindings) return false;
+  return TOPIC_ROLES.every((role) => normalizeTopicThreadId(bindings[role]?.threadId) !== null);
+}
+
+function buildWhatsNewKeyboard(locale: LocaleCode, allTopicsBound: boolean): InlineKeyboardMarkup {
+  const rows: InlineKeyboardMarkup['inline_keyboard'] = [];
+  if (!allTopicsBound) {
+    rows.push([{ text: t(locale, 'whatsnew.btnSetupTopics'), callback_data: 'topics:setup' }]);
+  }
+  rows.push([{ text: t(locale, 'whatsnew.btnHelp'), callback_data: 'whatsnew:help' }]);
+  return { inline_keyboard: rows };
+}
+
+async function setupTopicsForUser(
+  userId: number,
+  chatId: number,
+  locale: LocaleCode,
+): Promise<{
+  reply: string;
+  createdCount: number;
+  createdRooms: Array<{ role: TopicRole; threadId: number }>;
+}> {
+  const prefs = await loadUserPrefs(userId).catch((): UserPrefs => ({}));
+  const bindings = { ...(prefs.topics?.bindings ?? {}) };
+  const createdLines: string[] = [];
+  const createdRooms: Array<{ role: TopicRole; threadId: number }> = [];
+  let failedBotFather = false;
+  let otherFailed = false;
+
+  for (const role of TOPIC_ROLES) {
+    const existing = bindings[role];
+    if (existing && normalizeTopicThreadId(existing.threadId) !== null) {
+      continue;
+    }
+    const displayName = t(locale, `topics.role_${role}`);
+    try {
+      const created = await api.createForumTopic({
+        chat_id: chatId,
+        name: displayName,
+        icon_color: TOPIC_PRESETS[role].iconColor,
+      });
+      const createdTid = normalizeTopicThreadId(created?.message_thread_id);
+      if (createdTid !== null) {
+        bindings[role] = { threadId: createdTid, name: displayName, createdAt: nowIso() };
+        createdLines.push(`• <b>${escapeAmpLtGt(displayName)}</b> (<code>#${createdTid}</code>)`);
+        createdRooms.push({ role, threadId: createdTid });
+      } else {
+        otherFailed = true;
+        break;
+      }
+    } catch (err) {
+      if (isTopicsDisabledError(err)) {
+        failedBotFather = true;
+      } else {
+        otherFailed = true;
+      }
+      break;
+    }
+  }
+
+  if (createdLines.length > 0) {
+    await saveUserPrefs(userId, {
+      ...prefs,
+      topics: {
+        ...(prefs.topics ?? {}),
+        routeProactivePushes: prefs.topics?.routeProactivePushes ?? true,
+        bindings,
+      },
+    });
+  }
+
+  let reply: string;
+  if (createdLines.length === 0 && !failedBotFather && !otherFailed) {
+    reply = t(locale, 'topics.setupAlreadyDone');
+  } else if (createdLines.length > 0 && !failedBotFather && !otherFailed) {
+    reply = t(locale, 'topics.setupCreated', { list: createdLines.join('\n') });
+  } else if (failedBotFather && createdLines.length === 0) {
+    reply = t(locale, 'topics.botFatherHint');
+  } else if (failedBotFather) {
+    reply = `${t(locale, 'topics.setupPartial', { list: createdLines.join('\n') })}\n\n${t(locale, 'topics.botFatherHint')}`;
+  } else if (createdLines.length > 0) {
+    reply = t(locale, 'topics.setupPartial', { list: createdLines.join('\n') });
+  } else {
+    reply = t(locale, 'topics.botFatherHint');
+  }
+
+  return { reply, createdCount: createdLines.length, createdRooms };
+}
+
+async function sendRoomWelcomes(
+  chatId: number,
+  locale: LocaleCode,
+  createdRooms: ReadonlyArray<{ role: TopicRole; threadId: number }>,
+): Promise<void> {
+  for (const room of createdRooms) {
+    try {
+      await sendTopicMessage(chatId, room.threadId, {
+        text: t(locale, `topics.welcome_${room.role}`),
+        parse_mode: 'HTML',
+      });
+    } catch {
+      // приветствие внутри комнаты не должно срывать результат настройки
+    }
+  }
+}
+
+interface WhatsNewBroadcastState {
+  releaseId: string;
+  createdAt: number;
+}
+
+const WHATS_NEW_BROADCAST_TTL_MS = 10 * 60_000;
+
+async function handleWhatsNew(
+  userId: number,
+  chatId: number,
+  rawText: string,
+  threadId: number | null = currentReplyThreadId(),
+): Promise<void> {
+  const tid = normalizeTopicThreadId(threadId);
+  const locale = await loadUserLocale(userId);
+  const trimmed = rawText.trim();
+  const firstSpace = trimmed.search(/\s/);
+  const arg = (firstSpace === -1 ? '' : trimmed.slice(firstSpace)).trim().toLowerCase();
+
+  if (arg === 'broadcast' || arg === 'send' || arg === 'рассылка') {
+    const config = await getConfig();
+    if (!config.adminIds.includes(userId)) {
+      await safeAnswer(chatId, t(locale, 'whatsnew.broadcastAdminOnly'), {
+        replyMarkup: getMainKeyboard(locale),
+        threadId: tid,
+      });
+      return;
+    }
+
+    const users = await listAllUsers();
+    let eligibleCount = 0;
+    for (const candidate of users) {
+      if (candidate.onboardingStep === 'new') continue;
+      const seen = await kvGet(whatsNewSeenKey(candidate.id));
+      if (seen === CURRENT_RELEASE_ID) continue;
+      eligibleCount += 1;
+    }
+
+    if (eligibleCount === 0) {
+      await safeAnswer(chatId, t(locale, 'whatsnew.broadcastEmpty'), {
+        replyMarkup: getMainKeyboard(locale),
+        threadId: tid,
+      });
+      return;
+    }
+
+    const state: WhatsNewBroadcastState = {
+      releaseId: CURRENT_RELEASE_ID,
+      createdAt: Date.now(),
+    };
+    await kvSetJson(whatsNewBroadcastKey(userId), state);
+    const preview = t(locale, 'whatsnew.broadcastPreview', {
+      count: eligibleCount,
+      preview: whatsNewText(locale),
+    });
+    const confirmKeyboard: InlineKeyboardMarkup = {
+      inline_keyboard: [
+        [
+          {
+            text: t(locale, 'whatsnew.btnBroadcastConfirm', { count: eligibleCount }),
+            callback_data: 'whatsnew:broadcast_confirm',
+          },
+          {
+            text: t(locale, 'whatsnew.btnBroadcastCancel'),
+            callback_data: 'whatsnew:broadcast_cancel',
+          },
+        ],
+      ],
+    };
+    await safeAnswer(chatId, preview, { replyMarkup: confirmKeyboard, threadId: tid });
+    return;
+  }
+
+  const prefs = await loadUserPrefs(userId).catch((): UserPrefs => ({}));
+  await kvSet(whatsNewSeenKey(userId), CURRENT_RELEASE_ID);
+  await safeAnswer(chatId, whatsNewText(locale), {
+    replyMarkup: buildWhatsNewKeyboard(locale, hasAllTopicBindings(prefs)),
+    threadId: tid,
+  });
+}
+
+/**
+ * Мягкий разовый авто-показ сводки «Что нового» существующим пользователям:
+ *  - только `onboardingStep === 'completed'`, регистрация до `CURRENT_RELEASE_CUTOFF_ISO`
+ *    и не менее 60 с назад (защита тестовых юзеров с замороженными часами);
+ *  - ровно один раз на `CURRENT_RELEASE_ID` (`kv` ключ `whats_new_seen:v1:<uid>`).
+ */
+export async function deliverWhatsNewQuietly(
+  userId: number | undefined,
+  chatId: number | undefined,
+): Promise<void> {
+  if (typeof userId !== 'number' || !Number.isFinite(userId)) return;
+  if (typeof chatId !== 'number' || !Number.isFinite(chatId)) return;
+  if (!isAutoWhatsNewEnabled()) return;
+  try {
+    const seen = await kvGet(whatsNewSeenKey(userId));
+    if (seen === CURRENT_RELEASE_ID) return;
+
+    const user = await getUser(userId);
+    if (!user || user.onboardingStep !== 'completed') return;
+    if (!user.createdAt || user.createdAt >= CURRENT_RELEASE_CUTOFF_ISO) return;
+    const createdAtMs = Date.parse(user.createdAt);
+    if (!Number.isFinite(createdAtMs) || Date.now() - createdAtMs < 60_000) return;
+
+    await kvSet(whatsNewSeenKey(userId), CURRENT_RELEASE_ID);
+    const locale = resolveUserLocale(user);
+    const prefs = await loadUserPrefs(userId).catch((): UserPrefs => ({}));
+    const targetThreadId = resolveThreadIdForRole(prefs, 'inbox');
+    await sendTopicMessage(chatId, targetThreadId, {
+      text: markdownToTelegramHtml(whatsNewText(locale)),
+      parse_mode: 'HTML',
+      reply_markup: buildWhatsNewKeyboard(locale, hasAllTopicBindings(prefs)),
+    });
+  } catch {
+    // авто-показ релиза — вспомогательный шаг, не ломающий основной ответ
+  }
+}
+
+async function handleTalk(
+  userId: number,
+  chatId: number,
+  rawText: string,
+  threadId: number | null = currentReplyThreadId(),
+): Promise<void> {
+  const tid = normalizeTopicThreadId(threadId);
   const locale = await loadUserLocale(userId);
   const firstSpace = rawText.search(/\s/);
   const arg = (firstSpace === -1 ? '' : rawText.slice(firstSpace)).trim().toLowerCase();
-  const active = await isTalkModeActive(userId);
+  const active = await isTalkModeActive(userId, Date.now(), tid);
 
   let replyKey: 'enabled' | 'disabled' | 'alreadyOn' | 'alreadyOff' | 'statusOn' | 'statusOff';
   if (arg === 'on' || arg === 'вкл' || arg === 'start' || arg === 'старт') {
-    await enableTalkMode(userId);
+    await enableTalkMode(userId, Date.now(), undefined, tid);
     replyKey = active ? 'alreadyOn' : 'enabled';
   } else if (
     arg === 'off' ||
@@ -1422,20 +1743,169 @@ async function handleTalk(userId: number, chatId: number, rawText: string): Prom
     arg === 'exit' ||
     arg === 'выход'
   ) {
-    if (active) await disableTalkMode(userId);
+    if (active) await disableTalkMode(userId, tid);
     replyKey = active ? 'disabled' : 'alreadyOff';
   } else if (arg === 'status' || arg === 'статус') {
     replyKey = active ? 'statusOn' : 'statusOff';
   } else if (active) {
-    await disableTalkMode(userId);
+    await disableTalkMode(userId, tid);
     replyKey = 'disabled';
   } else {
-    await enableTalkMode(userId);
+    await enableTalkMode(userId, Date.now(), undefined, tid);
     replyKey = 'enabled';
   }
 
   await safeAnswer(chatId, t(locale, `talk.${replyKey}`), {
     replyMarkup: getMainKeyboard(locale),
+    threadId: tid,
+  });
+}
+
+async function handleTopics(
+  userId: number,
+  chatId: number,
+  rawText: string,
+  threadId: number | null = currentReplyThreadId(),
+): Promise<void> {
+  const tid = normalizeTopicThreadId(threadId);
+  const locale = await loadUserLocale(userId);
+  const trimmed = rawText.trim();
+  const firstSpace = trimmed.search(/\s/);
+  const rest = firstSpace === -1 ? '' : trimmed.slice(firstSpace).trim();
+  const parts = rest ? rest.split(/\s+/) : [];
+  const sub = (parts[0] ?? 'status').toLowerCase();
+  const arg = parts[1] ?? '';
+
+  if (sub === 'setup' || sub === 'создать' || sub === 'настроить') {
+    const { reply, createdRooms } = await setupTopicsForUser(userId, chatId, locale);
+    await safeAnswer(chatId, reply, {
+      isHtml: true,
+      replyMarkup: getMainKeyboard(locale),
+      threadId: tid,
+    });
+    await sendRoomWelcomes(chatId, locale, createdRooms);
+    return;
+  }
+
+  if (sub === 'bind' || sub === 'привязать') {
+    if (tid === null) {
+      await safeAnswer(chatId, t(locale, 'topics.needTopic'), {
+        isHtml: true,
+        replyMarkup: getMainKeyboard(locale),
+        threadId: null,
+      });
+      return;
+    }
+    const role = parseTopicRole(arg);
+    if (!role) {
+      await safeAnswer(chatId, t(locale, 'topics.invalidRole'), {
+        isHtml: true,
+        replyMarkup: getMainKeyboard(locale),
+        threadId: tid,
+      });
+      return;
+    }
+
+    const prefs = await loadUserPrefs(userId).catch((): UserPrefs => ({}));
+    const bindings = { ...(prefs.topics?.bindings ?? {}) };
+    for (const existingRole of TOPIC_ROLES) {
+      const candidate = bindings[existingRole];
+      if (candidate && normalizeTopicThreadId(candidate.threadId) === tid) {
+        delete bindings[existingRole];
+      }
+    }
+    const roleLabel = t(locale, `topics.role_${role}`);
+    bindings[role] = { threadId: tid, name: roleLabel, createdAt: nowIso() };
+    await saveUserPrefs(userId, {
+      ...prefs,
+      topics: {
+        ...(prefs.topics ?? {}),
+        routeProactivePushes: prefs.topics?.routeProactivePushes ?? true,
+        bindings,
+      },
+    });
+    await safeAnswer(chatId, t(locale, 'topics.bound', { threadId: tid, role: escapeAmpLtGt(roleLabel) }), {
+      isHtml: true,
+      replyMarkup: getMainKeyboard(locale),
+      threadId: tid,
+    });
+    return;
+  }
+
+  if (sub === 'unbind' || sub === 'отвязать') {
+    const prefs = await loadUserPrefs(userId).catch((): UserPrefs => ({}));
+    const bindings = { ...(prefs.topics?.bindings ?? {}) };
+    let role: TopicRole | null = null;
+    if (arg) {
+      role = parseTopicRole(arg);
+      if (!role) {
+        await safeAnswer(chatId, t(locale, 'topics.invalidRole'), {
+          isHtml: true,
+          replyMarkup: getMainKeyboard(locale),
+          threadId: tid,
+        });
+        return;
+      }
+    } else {
+      role = resolveTopicRole(prefs, tid);
+    }
+
+    if (!role || !bindings[role]) {
+      await safeAnswer(chatId, t(locale, 'topics.notBound'), {
+        isHtml: true,
+        replyMarkup: getMainKeyboard(locale),
+        threadId: tid,
+      });
+      return;
+    }
+
+    delete bindings[role];
+    const nextTopics = {
+      ...(prefs.topics ?? {}),
+      bindings: Object.keys(bindings).length > 0 ? bindings : undefined,
+    };
+    await saveUserPrefs(userId, {
+      ...prefs,
+      topics: nextTopics,
+    });
+    const roleLabel = t(locale, `topics.role_${role}`);
+    await safeAnswer(chatId, t(locale, 'topics.unbound', { role: escapeAmpLtGt(roleLabel) }), {
+      isHtml: true,
+      replyMarkup: getMainKeyboard(locale),
+      threadId: tid,
+    });
+    return;
+  }
+
+  // status (по умолчанию)
+  const prefs = await loadUserPrefs(userId).catch((): UserPrefs => ({}));
+  const currentRole = resolveTopicRole(prefs, tid);
+  const currentLine =
+    tid === null
+      ? t(locale, 'topics.currentGeneral')
+      : currentRole
+        ? t(locale, 'topics.currentRole', {
+            role: escapeAmpLtGt(t(locale, `topics.role_${currentRole}`)),
+            threadId: tid,
+          })
+        : t(locale, 'topics.currentUnbound', { threadId: tid });
+
+  const roleLines = TOPIC_ROLES.map((role) => {
+    const binding = prefs.topics?.bindings?.[role];
+    const boundTid = normalizeTopicThreadId(binding?.threadId);
+    const roleLabel = escapeAmpLtGt(t(locale, `topics.role_${role}`));
+    return boundTid !== null
+      ? t(locale, 'topics.boundLine', { role: roleLabel, threadId: boundTid })
+      : t(locale, 'topics.unboundLine', { role: roleLabel });
+  });
+
+  const text = [t(locale, 'topics.header'), currentLine, '', ...roleLines, '', t(locale, 'topics.usage')].join(
+    '\n',
+  );
+  await safeAnswer(chatId, text, {
+    isHtml: true,
+    replyMarkup: getMainKeyboard(locale),
+    threadId: tid,
   });
 }
 
@@ -1510,6 +1980,14 @@ const SLASH_COMMANDS: Record<string, NamedCommand> = {
   разговор: { handler: handleTalkSlash },
   болтать: { handler: handleTalkSlash },
   chat: { handler: handleTalkSlash },
+  topics: { handler: handleTopicsSlash },
+  топики: { handler: handleTopicsSlash },
+  ветки: { handler: handleTopicsSlash },
+  комнаты: { handler: handleTopicsSlash },
+  whatsnew: { handler: handleWhatsNewSlash },
+  новости: { handler: handleWhatsNewSlash },
+  обновления: { handler: handleWhatsNewSlash },
+  changelog: { handler: handleWhatsNewSlash },
 };
 
 // ---------------------------------------------------------------------------
@@ -1717,13 +2195,17 @@ function rstripChars(text: string, chars: string): string {
 export async function routeMessage(message: Message): Promise<void> {
   const from = message.from;
   if (!from) return;
+  if (isIgnoredBotOrServiceMessage(message)) return;
 
   const userId = from.id;
   const chatId = message.chat.id;
+  const threadId = normalizeTopicThreadId(message.message_thread_id);
 
   const access = await checkAccess(userId, { kind: 'message' });
   if (!access.allowed) {
-    if (access.reply) await safeAnswer(chatId, access.reply, { replyMarkup: getMainKeyboard() });
+    if (access.reply) {
+      await safeAnswer(chatId, access.reply, { replyMarkup: getMainKeyboard(), threadId });
+    }
     return;
   }
 
@@ -1742,6 +2224,7 @@ export async function routeMessage(message: Message): Promise<void> {
       message.message_id,
       replyContext,
       isForwarded(message),
+      threadId,
     );
     return;
   }
@@ -1758,6 +2241,7 @@ export async function routeMessage(message: Message): Promise<void> {
         messageDate: message.date,
         forwardDate: message.forward_date,
         ...(replyContext ? { replyContext } : {}),
+        ...(threadId !== null ? { threadId } : {}),
       },
     );
     return;
@@ -1777,6 +2261,7 @@ export async function routeMessage(message: Message): Promise<void> {
         messageDate: message.date,
         forwardDate: message.forward_date,
         ...(replyContext ? { replyContext } : {}),
+        ...(threadId !== null ? { threadId } : {}),
       },
     );
     return;
@@ -1832,7 +2317,7 @@ export async function routeMessage(message: Message): Promise<void> {
       if (lowerText.startsWith('/ask') || lowerText.startsWith('/agent') || lowerText.startsWith('/агент')) {
         const firstSpace = userText.search(/\s/);
         const query = firstSpace === -1 ? '' : userText.slice(firstSpace).trim();
-        await handleAsk(userId, chatId, query, replyContext);
+        await handleAsk(userId, chatId, query, replyContext, threadId);
         return;
       }
 
@@ -1855,7 +2340,32 @@ export async function routeMessage(message: Message): Promise<void> {
         token === 'болтать' ||
         token === 'chat'
       ) {
-        await handleTalk(userId, chatId, userText);
+        await handleTalk(userId, chatId, userText, threadId);
+        return;
+      }
+
+      if (
+        token === 'topics' ||
+        token === 'топики' ||
+        token === 'ветки' ||
+        token === 'комнаты'
+      ) {
+        await handleTopics(userId, chatId, userText, threadId);
+        return;
+      }
+
+      if (
+        token === 'whatsnew' ||
+        token === 'новости' ||
+        token === 'обновления' ||
+        token === 'changelog'
+      ) {
+        await handleWhatsNew(userId, chatId, userText, threadId);
+        return;
+      }
+
+      if (token === 'new' || token === 'reset' || token === 'clear' || token === 'сброс') {
+        await handleReset(userId, chatId, threadId);
         return;
       }
 
@@ -1865,20 +2375,26 @@ export async function routeMessage(message: Message): Promise<void> {
         return;
       }
 
-      await safeAnswer(chatId, UNKNOWN_COMMAND_TEXT, { replyMarkup: getMainKeyboard() });
+      await safeAnswer(chatId, UNKNOWN_COMMAND_TEXT, {
+        replyMarkup: getMainKeyboard(),
+        threadId,
+      });
       return;
     }
 
     // 3. Фразы сброса контекста.
     if (RESET_PHRASES.has(rstripChars(lowerText, '!.,'))) {
-      await handleReset(userId, chatId);
+      await handleReset(userId, chatId, threadId);
       return;
     }
 
     // 4. Fast-path бэклога эволюции (без токенов модели).
     const evolution = await handleEvolutionCommand(userId, userText);
     if (evolution) {
-      await safeAnswer(chatId, evolution.reply, { replyMarkup: getMainKeyboard() });
+      await safeAnswer(chatId, evolution.reply, {
+        replyMarkup: getMainKeyboard(),
+        threadId,
+      });
       return;
     }
   }
@@ -1892,6 +2408,7 @@ export async function routeMessage(message: Message): Promise<void> {
     forwarded,
     messageId: message.message_id,
     ...(replyContext ? { replyContext } : {}),
+    ...(threadId !== null ? { threadId } : {}),
   });
 }
 
@@ -1978,7 +2495,7 @@ async function handleSkillActionCallback(
     action === 'activate'
       ? t(locale, 'skills.activatedToast', { key })
       : t(locale, 'skills.rejectedToast', { id: skillId });
-  await confirmCallback(callbackId, chatId, toast);
+  await confirmCallback(callbackId, chatId, toast, ctx.threadId ?? currentReplyThreadId());
 
   const markupRows = replyMarkup?.inline_keyboard ?? [];
   const isOverviewOrCard = markupRows.some((row) =>
@@ -2061,7 +2578,11 @@ async function handleTriageCallback(callbackId: string, ctx: CallbackContext): P
 
   await answerCallback(callbackId, '🧠 Запускаю разбор...');
   try {
-    const outcome = await defaultAgentTriage(ctx.userId, ctx.chatId);
+    const outcome = await defaultAgentTriage(
+      ctx.userId,
+      ctx.chatId,
+      ctx.threadId ?? currentReplyThreadId(),
+    );
     if (outcome.count === 0) {
       await trySafeEdit(ctx.chatId, ctx.messageId, TRIAGE_EMPTY_TEXT, {
         replyMarkup: getOpenAppInlineKeyboard() ?? { inline_keyboard: [] },
@@ -2289,7 +2810,7 @@ async function settledLiabilityReviewDecision(
 /** Путь callback-запроса: доступ → зарегистрированные → встроенные → префиксы. */
 export async function routeCallback(callback: CallbackQuery): Promise<void> {
   const from = callback.from;
-  if (!from) return;
+  if (!from || from.is_bot === true) return;
 
   const callbackId = callback.id;
   const userId = from.id;
@@ -2317,6 +2838,7 @@ export async function routeCallback(callback: CallbackQuery): Promise<void> {
   }
 
   const originalText = callback.message?.text || callback.message?.caption || '';
+  const threadId = normalizeTopicThreadId(callback.message?.message_thread_id);
 
   const ctx: CallbackContext = {
     userId,
@@ -2324,6 +2846,7 @@ export async function routeCallback(callback: CallbackQuery): Promise<void> {
     messageId,
     data,
     firstName: from.first_name,
+    ...(threadId !== null ? { threadId } : {}),
   };
 
   const exact = seams.callbacks.get(data);
@@ -2466,6 +2989,106 @@ export async function routeCallback(callback: CallbackQuery): Promise<void> {
   if (data === 'onboard:finish_help') {
     await answerCallback(callbackId);
     await handleHelp(userId, chatId);
+    return;
+  }
+
+  if (data === 'topics:setup') {
+    const locale = await loadUserLocale(userId);
+    await answerCallback(callbackId);
+    const { reply, createdRooms } = await setupTopicsForUser(userId, chatId, locale);
+    await safeAnswer(chatId, reply, {
+      isHtml: true,
+      replyMarkup: getMainKeyboard(locale),
+      threadId: ctx.threadId ?? currentReplyThreadId(),
+    });
+    await sendRoomWelcomes(chatId, locale, createdRooms);
+    return;
+  }
+
+  if (data === 'whatsnew:show') {
+    await answerCallback(callbackId);
+    await handleWhatsNew(userId, chatId, '/whatsnew', ctx.threadId ?? currentReplyThreadId());
+    return;
+  }
+
+  if (data === 'whatsnew:help') {
+    await answerCallback(callbackId);
+    await handleHelp(userId, chatId);
+    return;
+  }
+
+  if (data === 'whatsnew:broadcast_cancel') {
+    const locale = await loadUserLocale(userId);
+    const config = await getConfig();
+    if (!config.adminIds.includes(userId)) {
+      await answerCallback(callbackId, t(locale, 'whatsnew.broadcastAdminOnly'), { showAlert: true });
+      return;
+    }
+    await kvDelete(whatsNewBroadcastKey(userId));
+    await answerCallback(callbackId);
+    await trySafeEdit(chatId, messageId, t(locale, 'whatsnew.broadcastCancelled'), {
+      replyMarkup: { inline_keyboard: [] },
+    });
+    return;
+  }
+
+  if (data === 'whatsnew:broadcast_confirm') {
+    const locale = await loadUserLocale(userId);
+    const config = await getConfig();
+    if (!config.adminIds.includes(userId)) {
+      await answerCallback(callbackId, t(locale, 'whatsnew.broadcastAdminOnly'), { showAlert: true });
+      return;
+    }
+    const key = whatsNewBroadcastKey(userId);
+    const pending = await kvGetJson<WhatsNewBroadcastState | null>(key, null);
+    await kvDelete(key);
+    if (
+      !pending ||
+      pending.releaseId !== CURRENT_RELEASE_ID ||
+      Date.now() - pending.createdAt > WHATS_NEW_BROADCAST_TTL_MS
+    ) {
+      await answerCallback(callbackId);
+      await trySafeEdit(chatId, messageId, t(locale, 'whatsnew.broadcastExpired'), {
+        replyMarkup: { inline_keyboard: [] },
+      });
+      return;
+    }
+
+    await answerCallback(callbackId);
+    const users = await listAllUsers();
+    let sent = 0;
+    let skipped = 0;
+    let failed = 0;
+
+    for (const target of users) {
+      if (target.onboardingStep === 'new') continue;
+      const seen = await kvGet(whatsNewSeenKey(target.id));
+      if (seen === CURRENT_RELEASE_ID) {
+        skipped += 1;
+        continue;
+      }
+      const targetLocale = resolveUserLocale(target);
+      const targetPrefs = await loadUserPrefs(target.id).catch((): UserPrefs => ({}));
+      const targetThreadId = resolveThreadIdForRole(targetPrefs, 'inbox');
+      try {
+        await sendTopicMessage(target.id, targetThreadId, {
+          text: markdownToTelegramHtml(whatsNewText(targetLocale)),
+          parse_mode: 'HTML',
+          reply_markup: buildWhatsNewKeyboard(targetLocale, hasAllTopicBindings(targetPrefs)),
+        });
+        await kvSet(whatsNewSeenKey(target.id), CURRENT_RELEASE_ID);
+        sent += 1;
+      } catch {
+        failed += 1;
+      }
+    }
+
+    await trySafeEdit(
+      chatId,
+      messageId,
+      t(locale, 'whatsnew.broadcastDone', { sent, skipped, failed }),
+      { replyMarkup: { inline_keyboard: [] } },
+    );
     return;
   }
   if (data === 'backup:download') {
@@ -2703,7 +3326,7 @@ export async function routeCallback(callback: CallbackQuery): Promise<void> {
       }
     }
 
-    await confirmCallback(callbackId, chatId, `⏳ Перенесено: ${label}`);
+    await confirmCallback(callbackId, chatId, `⏳ Перенесено: ${label}`, threadId);
     const nextTaskId = resolvedId !== null ? String(resolvedId) : taskIdStr;
     const keyboard: InlineKeyboardMarkup = {
       inline_keyboard: [
@@ -2733,7 +3356,7 @@ export async function routeCallback(callback: CallbackQuery): Promise<void> {
         console.warn('Error completing task:', err);
       }
     }
-    await confirmCallback(callbackId, chatId, '✅ Задача выполнена!');
+    await confirmCallback(callbackId, chatId, '✅ Задача выполнена!', threadId);
     await trySafeEdit(chatId, messageId, appendStatusLine(originalText, '✅ Выполнено!'), {
       replyMarkup: { inline_keyboard: [] },
     });
@@ -2758,7 +3381,7 @@ export async function routeCallback(callback: CallbackQuery): Promise<void> {
         stockNotice = ` (${res.notice})`;
       }
     }
-    await confirmCallback(callbackId, chatId, '💊 Приём отмечен');
+    await confirmCallback(callbackId, chatId, '💊 Приём отмечен', threadId);
     await trySafeEdit(
       chatId,
       messageId,
@@ -2782,7 +3405,7 @@ export async function routeCallback(callback: CallbackQuery): Promise<void> {
     if (Number.isFinite(medId)) {
       await skipMedication(userId, medId, finalTime);
     }
-    await confirmCallback(callbackId, chatId, '⏭️ Приём пропущен');
+    await confirmCallback(callbackId, chatId, '⏭️ Приём пропущен', threadId);
     await trySafeEdit(
       chatId,
       messageId,
@@ -2812,7 +3435,7 @@ export async function routeCallback(callback: CallbackQuery): Promise<void> {
         ],
       ],
     };
-    await confirmCallback(callbackId, chatId, '⏳ Отложено на 15 мин');
+    await confirmCallback(callbackId, chatId, '⏳ Отложено на 15 мин', threadId);
     await trySafeEdit(
       chatId,
       messageId,
@@ -2875,7 +3498,7 @@ export async function routeCallback(callback: CallbackQuery): Promise<void> {
     if (Number.isFinite(noteId)) {
       await deleteNote(userId, noteId);
     }
-    await confirmCallback(callbackId, chatId, '🗑️ Заметка удалена');
+    await confirmCallback(callbackId, chatId, '🗑️ Заметка удалена', threadId);
     await trySafeEdit(
       chatId,
       messageId,
@@ -2898,7 +3521,7 @@ export async function routeCallback(callback: CallbackQuery): Promise<void> {
     if (Number.isFinite(taskId)) {
       await deleteTask(userId, taskId);
     }
-    await confirmCallback(callbackId, chatId, '🗑️ Задача удалена');
+    await confirmCallback(callbackId, chatId, '🗑️ Задача удалена', threadId);
     await trySafeEdit(
       chatId,
       messageId,
@@ -2931,7 +3554,7 @@ export async function routeCallback(callback: CallbackQuery): Promise<void> {
         console.warn('Error converting inbox note to task:', err);
       }
     }
-    await confirmCallback(callbackId, chatId, '🎯 Создана задача');
+    await confirmCallback(callbackId, chatId, '🎯 Создана задача', threadId);
     const statusLine = createdTaskId !== null ? `🎯 Превращено в задачу #${createdTaskId}` : '🎯 Превращено в задачу';
     const keyboard: InlineKeyboardMarkup = createdTaskId !== null
       ? buildUndoWithAppKeyboard(`undo_task:${createdTaskId}`, `task_${createdTaskId}`)
@@ -2944,7 +3567,7 @@ export async function routeCallback(callback: CallbackQuery): Promise<void> {
 
   // 10. Оставить в инбоксе: inbox_to_inbox:{noteId}
   if (data.startsWith('inbox_to_inbox:')) {
-    await confirmCallback(callbackId, chatId, '📥 Сохранено во входящих');
+    await confirmCallback(callbackId, chatId, '📥 Сохранено во входящих', threadId);
     await trySafeEdit(chatId, messageId, appendStatusLine(originalText, '📥 Оставлено во входящих'), {
       replyMarkup: { inline_keyboard: [] },
     });
@@ -2964,7 +3587,7 @@ export async function routeCallback(callback: CallbackQuery): Promise<void> {
         console.warn('dash_done completeTask error:', err);
       }
     }
-    await confirmCallback(callbackId, chatId, '✅ Задача выполнена!');
+    await confirmCallback(callbackId, chatId, '✅ Задача выполнена!', threadId);
     try {
       const { text, isHtml, keyboard } = await renderDashboardContent(userId, tab);
       await trySafeEdit(chatId, messageId, text, { replyMarkup: keyboard, isHtml });

@@ -5,6 +5,7 @@ import { createTableStatements } from '../src/db/ddl.js';
 import { TABLES } from '../src/db/tables.js';
 import { CUSTOM_INSTRUCTIONS_SLUG } from '../src/lib/agent/constants.js';
 import { runAgent, type AgentRunResult } from '../src/lib/agent/engine.js';
+import { TOPIC_ROLES, type TopicRole } from '../src/lib/topics.js';
 import { upsertChapter } from '../src/lib/dal/docs.js';
 import { createAccount, createLiability } from '../src/lib/dal/finances.js';
 import { createNote } from '../src/lib/dal/notes.js';
@@ -26,6 +27,7 @@ import type {
   EvalCategory,
   EvalLanguage,
   EvalSource,
+  EvalTurn,
   SuiteSummary,
   TrialOutcome,
   TrialUsage,
@@ -51,6 +53,43 @@ const VALID_ASSERTION_TABLES = new Set<DbAssertionTable>([
   'liabilities',
 ]);
 const VALID_STOP_REASONS = new Set<string>(['done', 'final', 'confirm']);
+const VALID_TOPIC_ROLES = new Set<string>(TOPIC_ROLES);
+
+function assertTopicRole(value: unknown, label: string): TopicRole {
+  const role = assertNonEmptyString(value, label);
+  if (!VALID_TOPIC_ROLES.has(role)) {
+    throw new Error(`${label}: invalid topicRole "${role}"`);
+  }
+  return role as TopicRole;
+}
+
+function assertPositiveInt(value: unknown, label: string): number {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value <= 0) {
+    throw new Error(`${label}: must be a positive integer`);
+  }
+  return value;
+}
+
+function validateEvalTurn(raw: unknown, label: string): EvalTurn {
+  if (typeof raw === 'string') {
+    return assertNonEmptyString(raw, label);
+  }
+  const obj = assertRecord(raw, label);
+  const text = assertNonEmptyString(obj.text, `${label}.text`);
+  let topicRole: TopicRole | null | undefined;
+  if (obj.topicRole !== undefined) {
+    topicRole = obj.topicRole === null ? null : assertTopicRole(obj.topicRole, `${label}.topicRole`);
+  }
+  let threadId: number | null | undefined;
+  if (obj.threadId !== undefined) {
+    threadId = obj.threadId === null ? null : assertPositiveInt(obj.threadId, `${label}.threadId`);
+  }
+  return {
+    text,
+    ...(topicRole !== undefined ? { topicRole } : {}),
+    ...(threadId !== undefined ? { threadId } : {}),
+  };
+}
 
 function assertRecord(value: unknown, label: string): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -86,14 +125,27 @@ function validateEvalCase(raw: unknown, fileLabel: string, lineNo: number, sourc
     }
   }
 
-  if (!Array.isArray(obj.turns) || obj.turns.length === 0) {
-    throw new Error(`${prefix}.turns: must be a non-empty array of strings`);
+  if (obj.topicRole !== undefined) {
+    assertTopicRole(obj.topicRole, `${prefix}.topicRole`);
   }
-  const turns = obj.turns.map((turn, idx) =>
-    assertNonEmptyString(turn, `${prefix}.turns[${idx}]`),
-  );
+  if (obj.threadId !== undefined) {
+    assertPositiveInt(obj.threadId, `${prefix}.threadId`);
+  }
+
+  if (!Array.isArray(obj.turns) || obj.turns.length === 0) {
+    throw new Error(`${prefix}.turns: must be a non-empty array of strings or turn objects`);
+  }
+  const turns = obj.turns.map((turn, idx) => validateEvalTurn(turn, `${prefix}.turns[${idx}]`));
 
   const expectObj = assertRecord(obj.expect, `${prefix}.expect`);
+  if (expectObj.expectedAllTools !== undefined) {
+    if (!Array.isArray(expectObj.expectedAllTools)) {
+      throw new Error(`${prefix}.expect.expectedAllTools: must be an array`);
+    }
+    for (const [idx, item] of expectObj.expectedAllTools.entries()) {
+      assertNonEmptyString(item, `${prefix}.expect.expectedAllTools[${idx}]`);
+    }
+  }
   if (
     expectObj.stopReason !== undefined &&
     (typeof expectObj.stopReason !== 'string' || !VALID_STOP_REASONS.has(expectObj.stopReason))
@@ -366,11 +418,26 @@ export async function runEvalTrial(
   const allSteps: AgentRunResult['steps'] = [];
 
   for (const turn of evalCase.turns) {
+    const turnText = typeof turn === 'string' ? turn : turn.text;
+    const turnThreadId =
+      typeof turn === 'string'
+        ? evalCase.threadId
+        : turn.threadId !== undefined
+          ? turn.threadId
+          : evalCase.threadId;
+    const turnTopicRole =
+      typeof turn === 'string'
+        ? evalCase.topicRole
+        : turn.topicRole !== undefined
+          ? turn.topicRole
+          : evalCase.topicRole;
     const result = await runAgent({
       userId,
-      text: turn,
+      text: turnText,
       now,
       turnBudgetMs: 90_000,
+      ...(turnThreadId !== undefined ? { threadId: turnThreadId } : {}),
+      ...(turnTopicRole !== undefined ? { topicRole: turnTopicRole } : {}),
     });
     lastResult = result;
     allSteps.push(...result.steps);

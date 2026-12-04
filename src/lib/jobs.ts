@@ -9,7 +9,7 @@
  * и будущего внешнего тика.
  */
 
-import { api, BotApiError } from 'sdk';
+import { BotApiError } from 'sdk';
 
 import { runAgent, type AgentChatFn } from './agent/engine.js';
 import { listTools } from './agent/registry.js';
@@ -73,6 +73,7 @@ import {
   quickSummary,
   tasksSummary,
 } from './summary.js';
+import { resolveThreadIdForRole, sendTopicMessage } from './topics.js';
 import { recordFailure } from './evolution.js';
 import { toIso } from './utils.js';
 import type { DueJobRow } from '../types.js';
@@ -402,13 +403,13 @@ export async function deliverCustomRoutines(
     }
 
     let sentChunks = 0;
+    const targetThreadId = resolveThreadIdForRole(prefs, routine.topicRole ?? 'general');
     try {
       const markdown = await renderRoutineMessage(userId, routine, now, options.chatFn);
       const html = markdownToTelegramHtml(markdown);
       const chunks = splitMessageChunks(html);
       for (const chunk of chunks) {
-        await api.sendMessage({
-          chat_id: chatId,
+        await sendTopicMessage(chatId, targetThreadId, {
           text: chunk,
           parse_mode: 'HTML',
         });

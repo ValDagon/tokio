@@ -1212,6 +1212,9 @@ export function helpText(locale: LocaleCode = 'ru'): string {
     t(locale, 'help.cmdMeds'),
     t(locale, 'help.cmdInbox'),
     t(locale, 'help.cmdDigest'),
+    t(locale, 'help.cmdTopics'),
+    t(locale, 'help.cmdTalk'),
+    t(locale, 'help.cmdWhatsNew'),
     t(locale, 'help.cmdDiagnostics'),
     t(locale, 'help.cmdSkills'),
     t(locale, 'help.cmdLearn'),
@@ -1232,6 +1235,7 @@ export function helpText(locale: LocaleCode = 'ru'): string {
     t(locale, 'help.naturalEx2'),
     t(locale, 'help.naturalEx3'),
     t(locale, 'help.naturalEx4'),
+    t(locale, 'help.naturalEx5'),
     t(locale, 'help.voiceHint'),
   );
 
@@ -1240,4 +1244,30 @@ export function helpText(locale: LocaleCode = 'ru'): string {
   }
 
   return lines.join('\n');
+}
+
+// ---------------------------------------------------------------------------
+// Новость об обновлениях (/whatsnew)
+// ---------------------------------------------------------------------------
+
+/** Идентификатор текущего релиза — меняется только при выходе новой сводки обновлений. */
+export const CURRENT_RELEASE_ID = '2026-12-04-rooms-microsteps';
+
+/** Граница отсечения: авто-показ идёт только тем, кто зарегистрировался до релиза. */
+export const CURRENT_RELEASE_CUTOFF_ISO = '2026-12-04T07:00:00.000Z';
+
+export const whatsNewSeenKey = (userId: number): string => `whats_new_seen:v1:${userId}`;
+
+export const whatsNewBroadcastKey = (adminId: number): string => `whats_new_broadcast:v1:${adminId}`;
+
+/** Текст карточки «Что нового» для `/whatsnew`, авто-показа и админской рассылки. */
+export function whatsNewText(locale: LocaleCode = 'ru'): string {
+  const assistantName = getAssistantName(locale);
+  return [
+    t(locale, 'whatsnew.title', { assistantName }),
+    '',
+    t(locale, 'whatsnew.body'),
+    '',
+    t(locale, 'whatsnew.footer'),
+  ].join('\n');
 }

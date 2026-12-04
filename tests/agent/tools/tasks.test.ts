@@ -115,6 +115,8 @@ interface ListData {
     due_at: string | null;
     recurrence: RecurrenceRule | null;
     subtasks_count: number;
+    notes?: string | null;
+    steps?: Array<{ id: number; title: string; status: string; position: number }>;
   }>;
 }
 
@@ -127,6 +129,10 @@ interface UpdateData {
   remind_at: string | null;
   recurrence: RecurrenceRule | null;
   changes: string[];
+  steps_added?: number;
+  steps_removed?: number;
+  step_ids?: number[];
+  steps_mode?: 'append' | 'replace' | null;
 }
 
 interface DeleteData {
@@ -1176,5 +1182,176 @@ describe('идентификаторы [#id] и защита от неодноз
     expect(tasks).toHaveLength(1);
     expect(tasks[0]?.id).toBe(1);
     expect(tasks[0]?.notes).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Этап 4: шаги в list_tasks и update_task (append / replace / confirm)
+// ---------------------------------------------------------------------------
+
+describe('контекстные шаги в list_tasks и update_task', () => {
+  it('list_tasks с include_steps=true отдаёт заметку и шаги (todo + done) по position и не меняет subtasks_count', async () => {
+    const root = await createTask(USER_A, {
+      title: 'Подготовить декларацию',
+      notes: 'Бухгалтер ждёт до пятницы',
+    });
+    const s2 = await createTask(USER_A, { title: 'Отправить PDF', parentId: root.id, position: 2 });
+    const s0 = await createTask(USER_A, { title: 'Найти чеки', parentId: root.id, position: 0, status: 'done' });
+    const s1 = await createTask(USER_A, { title: 'Сверить с банком', parentId: root.id, position: 1 });
+
+    const outcome = await run('list_tasks', { include_steps: true });
+    expect(outcome.ok).toBe(true);
+    expect(outcome.content).toContain(`• Подготовить декларацию (2 шагов) [#${root.id}]`);
+    expect(outcome.content).toContain('  📝 Бухгалтер ждёт до пятницы');
+    expect(outcome.content).toContain(`  1. ☑ Найти чеки [#${s0.id}]`);
+    expect(outcome.content).toContain(`  2. ☐ Сверить с банком [#${s1.id}]`);
+    expect(outcome.content).toContain(`  3. ☐ Отправить PDF [#${s2.id}]`);
+
+    const data = outcome.data as ListData;
+    expect(data.tasks[0]?.subtasks_count).toBe(2);
+    expect(data.tasks[0]?.notes).toBe('Бухгалтер ждёт до пятницы');
+    expect(data.tasks[0]?.steps).toEqual([
+      { id: s0.id, title: 'Найти чеки', status: 'done', position: 0 },
+      { id: s1.id, title: 'Сверить с банком', status: 'todo', position: 1 },
+      { id: s2.id, title: 'Отправить PDF', status: 'todo', position: 2 },
+    ]);
+  });
+
+  it('list_tasks с task_id возвращает только целевую задачу с шагами и защищён от чужих/невалидных ID', async () => {
+    const t1 = await createTask(USER_A, { title: 'Задача 1', notes: 'деталь' });
+    await createTask(USER_A, { title: 'Шаг 1', parentId: t1.id, position: 0 });
+    await createTask(USER_A, { title: 'Задача 2' });
+    const alien = await createTask(USER_B, { title: 'Чужая' });
+
+    const single = await run('list_tasks', { task_id: t1.id });
+    expect(single.ok).toBe(true);
+    expect(single.content).toContain('Задача 1');
+    expect(single.content).toContain('Шаг 1');
+    expect(single.content).not.toContain('Задача 2');
+    expect((single.data as ListData).tasks).toHaveLength(1);
+
+    const missing = await run('list_tasks', { task_id: alien.id });
+    expect(missing.ok).toBe(false);
+    expect(missing.content).toBe(`Не нашёл открытую задачу с ID #${alien.id}.`);
+
+    const invalid = await run('list_tasks', { task_id: 1.5 });
+    expect(invalid.ok).toBe(false);
+  });
+
+  it('update_task с steps (по умолчанию append) добавляет шаги к существующей задаче с наследованием категории и position', async () => {
+    const addRes = await run('add_task', {
+      title: 'Собрать ролик',
+      subcategory_name: 'Ютуб',
+      steps: ['Открыть проект'],
+    });
+    const taskId = (addRes.data as AddTaskData).task_id;
+    const catId = (addRes.data as AddTaskData).category_id;
+
+    const outcome = await run('update_task', {
+      task_id: taskId,
+      steps: ['Записать голос', 'Свести звук'],
+    });
+    expect(outcome.ok).toBe(true);
+    const data = outcome.data as UpdateData;
+    expect(data.steps_added).toBe(2);
+    expect(data.steps_removed).toBe(0);
+    expect(data.steps_mode).toBe('append');
+
+    const children = (await listTasks(USER_A, { parentId: taskId })).sort((a, b) => a.position - b.position);
+    expect(children.map((c) => [c.title, c.position])).toEqual([
+      ['Открыть проект', 0],
+      ['Записать голос', 1],
+      ['Свести звук', 2],
+    ]);
+    expect(children.every((c) => c.categoryId === catId && c.subcategoryId !== null)).toBe(true);
+  });
+
+  it('update_task с steps_mode="replace" при 1 открытом шаге переносит старый в корзину и сохраняет done-шаги', async () => {
+    const root = await createTask(USER_A, { title: 'Оформить ВНЖ' });
+    const doneStep = await createTask(USER_A, {
+      title: 'Записаться на подачу',
+      parentId: root.id,
+      position: 0,
+      status: 'done',
+    });
+    const oldOpen = await createTask(USER_A, {
+      title: 'Старый черновик',
+      parentId: root.id,
+      position: 1,
+    });
+
+    const outcome = await run('update_task', {
+      task_id: root.id,
+      steps: ['Открыть анкету на 2 мин', 'Проверить страховку'],
+      steps_mode: 'replace',
+    });
+    expect(outcome.ok).toBe(true);
+    const data = outcome.data as UpdateData;
+    expect(data.steps_added).toBe(2);
+    expect(data.steps_removed).toBe(1);
+
+    const children = (await listTasks(USER_A, { parentId: root.id })).sort((a, b) => a.position - b.position);
+    expect(children.map((c) => [c.id, c.title, c.status, c.position])).toEqual([
+      [doneStep.id, 'Записаться на подачу', 'done', 0],
+      [data.step_ids![0], 'Открыть анкету на 2 мин', 'todo', 1],
+      [data.step_ids![1], 'Проверить страховку', 'todo', 2],
+    ]);
+
+    const allWithDeleted = await listTasks(USER_A, { parentId: root.id, includeDeleted: true });
+    const trashedOld = allWithDeleted.find((t) => t.id === oldOpen.id);
+    expect(trashedOld?.deletedAt).not.toBeNull();
+  });
+
+  it('update_task с steps_mode="replace" при >= 2 открытых шагах требует confirm: true и не меняет БД без него', async () => {
+    const root = await createTask(USER_A, { title: 'Переезд' });
+    await createTask(USER_A, { title: 'Готовый шаг', parentId: root.id, position: 0, status: 'done' });
+    await createTask(USER_A, { title: 'Открытый 1', parentId: root.id, position: 1 });
+    await createTask(USER_A, { title: 'Открытый 2', parentId: root.id, position: 2 });
+
+    const blocked = await run('update_task', {
+      task_id: root.id,
+      new_title: 'Не должно сохраниться без confirm',
+      steps: ['Новый 1'],
+      steps_mode: 'replace',
+    });
+    expect(blocked.ok).toBe(false);
+    expect(blocked.data).toEqual({ confirm_required: true, open_steps_count: 2 });
+    expect(blocked.content).toContain('confirm: true');
+
+    const rootsBeforeConfirm = await listTasks(USER_A, { parentId: null });
+    expect(rootsBeforeConfirm[0]?.title).toBe('Переезд');
+    const childrenBeforeConfirm = await listTasks(USER_A, { parentId: root.id, includeDeleted: true });
+    expect(childrenBeforeConfirm).toHaveLength(3);
+    expect(childrenBeforeConfirm.every((c) => c.deletedAt === null)).toBe(true);
+
+    const confirmed = await run('update_task', {
+      task_id: root.id,
+      steps: ['Новый 1'],
+      steps_mode: 'replace',
+      confirm: true,
+    });
+    expect(confirmed.ok).toBe(true);
+    const data = confirmed.data as UpdateData;
+    expect(data.steps_removed).toBe(2);
+    expect(data.steps_added).toBe(1);
+
+    const childrenAfter = await listTasks(USER_A, { parentId: root.id });
+    expect(childrenAfter.map((c) => [c.title, c.status])).toEqual([
+      ['Новый 1', 'todo'],
+      ['Готовый шаг', 'done'],
+    ]);
+    const allWithDeletedAfter = await listTasks(USER_A, { parentId: root.id, includeDeleted: true });
+    expect(allWithDeletedAfter.filter((c) => c.deletedAt !== null)).toHaveLength(2);
+  });
+
+  it('update_task отклоняет невалидные steps / steps_mode и изолирован по userId', async () => {
+    const root = await createTask(USER_A, { title: 'Тест' });
+    const alien = await createTask(USER_B, { title: 'Чужой корень' });
+
+    expect((await run('update_task', { task_id: root.id, steps: 'не массив' })).ok).toBe(false);
+    expect((await run('update_task', { task_id: root.id, steps: ['A'], steps_mode: 'wipe' })).ok).toBe(false);
+    expect((await run('update_task', { task_id: root.id, steps_mode: 'replace' })).ok).toBe(false);
+    expect((await run('update_task', { task_id: alien.id, steps: ['Взлом'] }, contextFor(USER_A))).ok).toBe(false);
+    expect(await listTasks(USER_B, { parentId: alien.id })).toEqual([]);
   });
 });

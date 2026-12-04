@@ -15,11 +15,13 @@ import { runDueJobs } from '../lib/dal/due_jobs.js';
 import { kvSetIfAbsent } from '../lib/dal/misc.js';
 import { recordFailure, reviewSkillDrafts, type FailureMediaKind } from '../lib/evolution.js';
 import { ensureJobHandlers, runReminderClock } from '../lib/jobs.js';
+import { ensureLatestSystemDocs } from '../lib/systemDocs.js';
 import { nowIso } from '../lib/utils.js';
 import { safeAnswer } from './formatting.js';
 import { getMainKeyboard, webAppUrl } from './keyboards.js';
 import { smartIngest } from './ingest.js';
 import {
+  deliverWhatsNewQuietly,
   flushReplyNotices,
   getIngestHandler,
   routeCallback,
@@ -28,6 +30,7 @@ import {
   syncCommandMenu,
 } from './router.js';
 import { beginReplyTurn, noteReply } from '../lib/reply_turn.js';
+import { isIgnoredBotOrServiceMessage } from '../lib/topics.js';
 
 /**
  * Динамический адрес Mini App (из env или overlay).
@@ -57,6 +60,9 @@ export interface Message {
   forum_topic_created?: { name?: string };
   forum_topic_closed?: Record<string, never>;
   forum_topic_reopened?: Record<string, never>;
+  forum_topic_edited?: { name?: string; icon_custom_emoji_id?: string };
+  general_forum_topic_hidden?: Record<string, never>;
+  general_forum_topic_unhidden?: Record<string, never>;
   chat: Chat;
   from?: TelegramUser;
   date?: number;
@@ -130,6 +136,15 @@ async function deliverRemindersQuietly(userId: number | undefined): Promise<void
   if (typeof userId !== 'number' || !Number.isFinite(userId)) return;
   const outcome = await runReminderClock(userId, { source: 'touch' });
   if (outcome.delivered > 0) noteReply(outcome.delivered);
+}
+
+async function ensureSystemDocsQuietly(userId: number | undefined): Promise<void> {
+  if (typeof userId !== 'number' || !Number.isFinite(userId)) return;
+  try {
+    await ensureLatestSystemDocs(userId);
+  } catch {
+    // актуализация глав справки — фоновый best-effort шаг
+  }
 }
 
 /**
@@ -217,6 +232,20 @@ async function handleUpdateBody(
   }
 
   const callback = callbackOf(ctx);
+  if (callback?.from?.is_bot === true) return;
+
+  const bareCallback =
+    !callback &&
+    message &&
+    typeof (message as CallbackQuery).id === 'string' &&
+    (message as Message).chat === undefined
+      ? (message as CallbackQuery)
+      : null;
+  if (bareCallback?.from?.is_bot === true) return;
+
+  if (!callback && !bareCallback && message && isIgnoredBotOrServiceMessage(message as Message)) {
+    return;
+  }
 
   // Ленивый запуск созревших задач (non-blocking / caught errors)
   const updateUserId = callback?.from?.id ?? message?.from?.id;
@@ -241,17 +270,18 @@ async function handleUpdateBody(
     return;
   }
 
-  if (!message) return;
-
-  if (typeof (message as CallbackQuery).id === 'string' && (message as Message).chat === undefined) {
-    const bare = message as CallbackQuery;
-    await routeCallback(bare);
-    await deliverRemindersQuietly(bare.from?.id);
-    await reviewSkillsQuietly(bare.from?.id);
+  if (bareCallback) {
+    await routeCallback(bareCallback);
+    await deliverRemindersQuietly(bareCallback.from?.id);
+    await reviewSkillsQuietly(bareCallback.from?.id);
     return;
   }
 
+  if (!message) return;
+
   await routeMessage(message as Message);
+  await deliverWhatsNewQuietly((message as Message).from?.id, (message as Message).chat?.id);
+  await ensureSystemDocsQuietly((message as Message).from?.id);
   await deliverRemindersQuietly((message as Message).from?.id);
   await reviewSkillsQuietly((message as Message).from?.id);
   // Меню команд — последним шагом хода: публикуется ровно один раз на версию

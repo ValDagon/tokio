@@ -171,6 +171,34 @@ describe('triage_tasks: sphere', () => {
     expect(outcome.ok).toBe(false);
     expect(outcome.content).toContain('sphere');
   });
+
+  it('не смешивает дочерние шаги (parent_id) с корневыми задачами в sphere и focus', async () => {
+    const household = await findCategoryByName(USER_A, 'Быт');
+    const root = await createTask(USER_A, {
+      title: 'Разобрать балкон',
+      categoryId: household?.id ?? null,
+      dueAt: '2026-03-15T09:00:00.000Z',
+    });
+    await createTask(USER_A, {
+      title: 'Вынести пустые коробки',
+      categoryId: household?.id ?? null,
+      parentId: root.id,
+      dueAt: '2026-03-15T09:00:00.000Z',
+      position: 0,
+    });
+
+    const sphereRes = await run({ mode: 'sphere', sphere: 'Быт' });
+    expect(sphereRes.ok).toBe(true);
+    expect(sphereRes.content).toContain('Разобрать балкон');
+    expect(sphereRes.content).not.toContain('Вынести пустые коробки');
+    expect((sphereRes.data as { items: unknown[] }).items).toHaveLength(1);
+
+    const focusRes = await run({ mode: 'focus' });
+    expect(focusRes.ok).toBe(true);
+    expect(focusRes.content).toContain('Разобрать балкон');
+    expect(focusRes.content).not.toContain('Вынести пустые коробки');
+    expect((focusRes.data as { items: unknown[] }).items).toHaveLength(1);
+  });
 });
 
 describe('triage_tasks: Волна 2 СДВГ-переопределения', () => {

@@ -758,6 +758,9 @@ async function completeTaskTool(args: ToolArgs, ctx: ToolContext): Promise<ToolO
  * шагов. Фильтр по категории — по имени (без регистра).
  */
 async function listTasksTool(args: ToolArgs, ctx: ToolContext): Promise<ToolOutcome> {
+  const idRes = parseOptionalPositiveId(args.task_id, 'task_id');
+  if (!idRes.ok) return idRes.outcome;
+  const includeSteps = args.include_steps === true || idRes.value !== undefined;
   const categoryName = asText(args.category_name);
   const subcategoryName = asText(args.subcategory_name);
 
@@ -766,9 +769,17 @@ async function listTasksTool(args: ToolArgs, ctx: ToolContext): Promise<ToolOutc
     const categories = categoryMap(allCategories);
     const allSubcategories = await loadAllSubcategories(ctx.userId, allCategories);
     const subMap = new Map(allSubcategories.map((sub) => [sub.id, sub.name]));
-    const all = await listTasks(ctx.userId, { status: 'todo', limit: 500 });
+    const all = includeSteps
+      ? await listTasks(ctx.userId, { limit: 1000 })
+      : await listTasks(ctx.userId, { status: 'todo', limit: 500 });
 
     let roots = all.filter((task) => task.parentId === null && task.status === 'todo');
+    if (idRes.value !== undefined) {
+      roots = roots.filter((task) => task.id === idRes.value);
+      if (roots.length === 0) {
+        return fail(`Не нашёл открытую задачу с ID #${idRes.value}.`);
+      }
+    }
     if (categoryName) {
       const needle = normName(categoryName);
       roots = roots.filter((task) => {
@@ -795,9 +806,22 @@ async function listTasksTool(args: ToolArgs, ctx: ToolContext): Promise<ToolOutc
     }
 
     const stepsByParent = new Map<number, number>();
+    const stepRowsByParent = new Map<number, TaskRow[]>();
     for (const task of all) {
-      if (task.parentId === null || task.status !== 'todo') continue;
-      stepsByParent.set(task.parentId, (stepsByParent.get(task.parentId) ?? 0) + 1);
+      if (task.parentId === null) continue;
+      if (task.status === 'todo') {
+        stepsByParent.set(task.parentId, (stepsByParent.get(task.parentId) ?? 0) + 1);
+      }
+      if (includeSteps && task.status !== 'cancelled') {
+        const bucket = stepRowsByParent.get(task.parentId);
+        if (bucket) bucket.push(task);
+        else stepRowsByParent.set(task.parentId, [task]);
+      }
+    }
+    if (includeSteps) {
+      for (const bucket of stepRowsByParent.values()) {
+        bucket.sort((a, b) => a.position - b.position || a.id - b.id);
+      }
     }
 
     roots.sort((a, b) => {
@@ -840,6 +864,16 @@ async function listTasksTool(args: ToolArgs, ctx: ToolContext): Promise<ToolOutc
       const remindShort = remindAt ? formatDate(remindAt, ctx.timezone).slice(0, 5) : '';
       const due = dueAt && (!remindAt || dueShort !== remindShort) ? ` 📅 ${dueShort}` : '';
       lines.push(`• ${task.title}${cat}${rec}${remind}${due}${sub} [#${task.id}]`);
+      if (includeSteps) {
+        if (task.notes?.trim()) {
+          lines.push(`  📝 ${task.notes.trim()}`);
+        }
+        const children = stepRowsByParent.get(task.id) ?? [];
+        for (const [idx, step] of children.entries()) {
+          const mark = step.status === 'done' ? '☑' : '☐';
+          lines.push(`  ${idx + 1}. ${mark} ${step.title} [#${step.id}]`);
+        }
+      }
     }
 
     return {
@@ -856,6 +890,17 @@ async function listTasksTool(args: ToolArgs, ctx: ToolContext): Promise<ToolOutc
           due_at: task.dueAt,
           recurrence: task.recurrence,
           subtasks_count: stepsByParent.get(task.id) ?? 0,
+          ...(includeSteps
+            ? {
+                notes: task.notes,
+                steps: (stepRowsByParent.get(task.id) ?? []).map((s) => ({
+                  id: s.id,
+                  title: s.title,
+                  status: s.status,
+                  position: s.position,
+                })),
+              }
+            : {}),
         })),
       },
     };
@@ -869,7 +914,7 @@ async function listTasksTool(args: ToolArgs, ctx: ToolContext): Promise<ToolOutc
 // ---------------------------------------------------------------------------
 
 /**
- * Правит задачу: название, напоминание/срок, категория, заметка, повтор.
+ * Правит задачу: название, напоминание/срок, категория, заметка, повтор, шаги.
  * Пустой набор изменений → `ok:false` (паритет с upstream).
  */
 async function updateTaskTool(args: ToolArgs, ctx: ToolContext): Promise<ToolOutcome> {
@@ -885,6 +930,21 @@ async function updateTaskTool(args: ToolArgs, ctx: ToolContext): Promise<ToolOut
   if (!due.ok) return fail(due.content);
   const recurrence = readRecurrence(args.recurrence);
   if (!recurrence.ok) return fail(recurrence.content);
+
+  const steps = asSteps(args.steps);
+  if (steps === null) return fail('steps — массив строк с короткими шагами задачи.');
+
+  let stepsMode: 'append' | 'replace' = 'append';
+  if (args.steps_mode !== undefined && args.steps_mode !== null) {
+    const rawMode = typeof args.steps_mode === 'string' ? args.steps_mode.trim().toLowerCase() : '';
+    if (rawMode !== 'append' && rawMode !== 'replace') {
+      return fail('steps_mode должен быть "append" или "replace".');
+    }
+    if (steps === undefined) {
+      return fail('Для steps_mode необходимо передать массив steps.');
+    }
+    stepsMode = rawMode;
+  }
 
   try {
     const roots = await listOpenRoots(ctx);
@@ -991,12 +1051,87 @@ async function updateTaskTool(args: ToolArgs, ctx: ToolContext): Promise<ToolOut
       }
     }
 
-    if (changes.length === 0) {
+    const hasStepMutation = steps !== undefined && (steps.length > 0 || stepsMode === 'replace');
+    if (changes.length === 0 && !hasStepMutation) {
       return fail(`Для задачи «${task.title}» не указано никаких изменений.`);
     }
 
-    const updated = await updateTask(ctx.userId, task.id, patch);
-    if (!updated) return fail(`Не нашёл открытую задачу, похожую на «${query ?? `#${task.id}`}».`);
+    let existingChildren: TaskRow[] = [];
+    let doneSteps: TaskRow[] = [];
+    let openSteps: TaskRow[] = [];
+    if (hasStepMutation) {
+      existingChildren = await listTasks(ctx.userId, {
+        parentId: task.id,
+        autoAdvance: false,
+        limit: 500,
+      });
+      doneSteps = existingChildren.filter((c) => c.status === 'done');
+      openSteps = existingChildren.filter((c) => c.status !== 'done' && c.status !== 'cancelled');
+      if (stepsMode === 'replace' && openSteps.length >= 2 && args.confirm !== true) {
+        return {
+          ok: false,
+          content:
+            `У задачи «${task.title}» уже есть ${openSteps.length} открытых шагов (${openSteps.map((s) => `«${s.title}»`).join(', ')}). ` +
+            'Спроси у пользователя подтверждение перед заменой (старые открытые шаги уйдут в корзину на 30 дней, выполненные останутся) ' +
+            'и после явного «да» повтори вызов с confirm: true.',
+          data: {
+            confirm_required: true,
+            open_steps_count: openSteps.length,
+          },
+        };
+      }
+    }
+
+    let updated: TaskRow = task;
+    if (Object.keys(patch).length > 0) {
+      const patched = await updateTask(ctx.userId, task.id, patch);
+      if (!patched) return fail(`Не нашёл открытую задачу, похожую на «${query ?? `#${task.id}`}».`);
+      updated = patched;
+    }
+
+    const createdStepIds: number[] = [];
+    let stepsRemoved = 0;
+    if (hasStepMutation && steps) {
+      if (stepsMode === 'replace') {
+        for (const child of openSteps) {
+          const removed = await softDeleteTask(ctx.userId, child.id);
+          if (removed) stepsRemoved += 1;
+        }
+        const maxDonePos = doneSteps.reduce((m, s) => Math.max(m, s.position), -1);
+        let nextPos = maxDonePos + 1;
+        for (const stepTitle of steps) {
+          const createdStep = await createTask(ctx.userId, {
+            title: stepTitle,
+            categoryId: updated.categoryId,
+            subcategoryId: updated.subcategoryId,
+            parentId: task.id,
+            position: nextPos++,
+          });
+          createdStepIds.push(createdStep.id);
+        }
+        if (createdStepIds.length > 0) {
+          changes.push(
+            `шаги заменены: ${createdStepIds.length}${stepsRemoved > 0 ? ` (старых в корзину: ${stepsRemoved})` : ''}`,
+          );
+        } else {
+          changes.push(`открытые шаги очищены (в корзину: ${stepsRemoved})`);
+        }
+      } else {
+        const maxPos = existingChildren.reduce((m, s) => Math.max(m, s.position), -1);
+        let nextPos = maxPos + 1;
+        for (const stepTitle of steps) {
+          const createdStep = await createTask(ctx.userId, {
+            title: stepTitle,
+            categoryId: updated.categoryId,
+            subcategoryId: updated.subcategoryId,
+            parentId: task.id,
+            position: nextPos++,
+          });
+          createdStepIds.push(createdStep.id);
+        }
+        changes.push(`добавлено шагов: ${createdStepIds.length}`);
+      }
+    }
 
     const titleUsed = newTitle ?? task.title;
     return {
@@ -1012,6 +1147,10 @@ async function updateTaskTool(args: ToolArgs, ctx: ToolContext): Promise<ToolOut
         remind_at: updated.remindAt,
         recurrence: updated.recurrence,
         changes,
+        steps_added: createdStepIds.length,
+        steps_removed: stepsRemoved,
+        step_ids: createdStepIds,
+        steps_mode: hasStepMutation ? stepsMode : null,
       },
     };
   } catch (error) {
@@ -1273,10 +1412,18 @@ export const tasksTools: Tool[] = [
     name: 'list_tasks',
     effect: { kind: 'read' },
     description:
-      'Открытые задачи с категорией, повтором, напоминанием и шагами.',
+      'Открытые задачи с категорией, повтором, напоминанием и шагами (с деталями шагов по include_steps или task_id).',
     schema: {
       type: 'object',
       properties: {
+        task_id: {
+          type: 'number',
+          description: 'Точный ID задачи для просмотра вместе с шагами и заметкой.',
+        },
+        include_steps: {
+          type: 'boolean',
+          description: 'Показать список дочерних микрошагов с их ID и статусом.',
+        },
         category_name: { type: 'string', description: 'Фильтр по категории.' },
         subcategory_name: {
           type: 'string',
@@ -1291,7 +1438,7 @@ export const tasksTools: Tool[] = [
     name: 'update_task',
     effect: { kind: 'mutate' },
     description:
-      'Обновить/перенести задачу (название, время, срок, категорию, заметку, повтор).',
+      'Обновить/перенести задачу (название, время, срок, категорию, заметку, повтор, шаги).',
     schema: {
       type: 'object',
       properties: {
@@ -1313,6 +1460,22 @@ export const tasksTools: Tool[] = [
         recurrence: {
           type: 'object',
           description: 'Правило повтора или "none".',
+        },
+        steps: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Список коротких микрошагов (2–15 мин) для задачи.',
+        },
+        steps_mode: {
+          type: 'string',
+          enum: ['append', 'replace'],
+          description:
+            'Режим обновления шагов: append (добавить, по умолчанию) или replace (заменить открытые шаги; выполненные сохраняются).',
+        },
+        confirm: {
+          type: 'boolean',
+          description:
+            'Подтверждение замены, когда у задачи ≥ 2 открытых шагов (steps_mode="replace").',
         },
       },
       required: [],

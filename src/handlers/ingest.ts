@@ -74,7 +74,13 @@ import {
   recordFailure,
   type FailureReason,
 } from '../lib/evolution.js';
-import { deferReplyNotice } from '../lib/reply_turn.js';
+import { deferReplyNotice, currentReplyThreadId } from '../lib/reply_turn.js';
+import {
+  createTopicThreadStore,
+  normalizeTopicThreadId,
+  resolveTopicProfile,
+  resolveTopicRole,
+} from '../lib/topics.js';
 import { sha256Hex } from '../lib/vendor/crypto.js';
 import type { AccountRow, NoteColumn, NoteRow, NoteSourceType } from '../lib/types.js';
 import {
@@ -333,7 +339,11 @@ async function tryAgentAutonomousStep(
   talkMode = false,
   startedAtMs?: number,
   accessSourceText?: string,
+  threadId?: number | null,
 ): Promise<boolean> {
+  const effectiveThreadId = normalizeTopicThreadId(
+    threadId === undefined ? currentReplyThreadId() : threadId,
+  );
   const spend = await checkSpendLimit(userId);
   if (!spend.allowed) {
     if (talkMode) {
@@ -343,6 +353,7 @@ async function tryAgentAutonomousStep(
       await safeAnswer(chatId, prefixQuote ? `${prefixQuote}${escapeAmpLtGt(msg)}` : msg, {
         replyMarkup: getMainKeyboard(locale),
         ...(prefixQuote ? { isHtml: true } : {}),
+        ...(threadId !== undefined ? { threadId: effectiveThreadId } : {}),
       });
       return true;
     }
@@ -355,16 +366,21 @@ async function tryAgentAutonomousStep(
     (Boolean(replyContext) && !parseFinancialIntent(userText));
   const agentQuery = userText.replace(/^\/(?:ask|agent|агент)\s*/i, '').trim();
   const fullQuery = formatAgentQueryWithReply(agentQuery, replyContext);
+  const userPrefs = await loadUserPrefs(userId).catch((): UserPrefs => ({}));
+  const topicRole = resolveTopicRole(userPrefs, effectiveThreadId);
+  const topicProfile = topicRole ? resolveTopicProfile(topicRole) : null;
   // «Привет», «спасибо», «как дела» — ход без права записи: данные владельца не
-  // меняются, даже если модель выберет write-инструмент. Точка одна на текст,
-  // голос и подпись фото, потому что все три идут через эту функцию.
-  const toolAccess = talkMode
+  // меняются, даже если модель выберет write-инструмент. В ветке partner доступ
+  // физически ограничен read-only и не может быть ослаблен.
+  const baseAccess = talkMode
     ? 'read-only'
     : agentAccessFor(accessSourceText ?? agentQuery, replyContext);
+  const toolAccess = topicProfile?.toolAccess === 'read-only' ? 'read-only' : baseAccess;
+  const effectiveMode = talkMode ? 'thought_partner' : topicProfile?.mode;
 
   // Живая индикация: «печатает…» сразу, строка прогресса — только на медленном
   // ходе. Вся индикация внутри себя глушит сбои Bot API (handlers/progress.ts).
-  const progress = startTurnProgress({ chatId, userId });
+  const progress = startTurnProgress({ chatId, userId, threadId: effectiveThreadId });
   await progress.begin();
 
   const preElapsedMs =
@@ -378,19 +394,18 @@ async function tryAgentAutonomousStep(
 
   let agentRes: AgentRunResult;
   try {
-    agentRes = await runAgent(
-      talkMode
-        ? {
-            userId,
-            text: fullQuery,
-            onProgress: progress.onProgress,
-            toolAccess,
-            mode: 'thought_partner',
-            talkMode: true,
-            ...turnBudgetOption,
-          }
-        : { userId, text: fullQuery, onProgress: progress.onProgress, toolAccess, ...turnBudgetOption },
-    );
+    agentRes = await runAgent({
+      userId,
+      text: fullQuery,
+      onProgress: progress.onProgress,
+      toolAccess,
+      threadId: effectiveThreadId,
+      store: createTopicThreadStore(effectiveThreadId),
+      ...(topicRole ? { topicRole } : {}),
+      ...(effectiveMode ? { mode: effectiveMode } : {}),
+      ...(talkMode ? { talkMode: true } : {}),
+      ...turnBudgetOption,
+    });
   } catch (error) {
     // Ход упал, но сообщение ещё не потеряно: smartIngest после броска идёт в
     // детерминированные фолбэки и может ответить по существу. Заменять строку
@@ -404,6 +419,7 @@ async function tryAgentAutonomousStep(
       await safeAnswer(chatId, prefixQuote ? `${prefixQuote}${escapeAmpLtGt(msg)}` : msg, {
         replyMarkup: getMainKeyboard(locale),
         ...(prefixQuote ? { isHtml: true } : {}),
+        ...(threadId !== undefined ? { threadId: effectiveThreadId } : {}),
       });
       return true;
     }
@@ -421,11 +437,12 @@ async function tryAgentAutonomousStep(
         const user = await getUser(userId);
         const locale = normalizeLocale(user?.language, getOverlay().manifest.defaultLocale);
         const msg = t(locale, 'talk.fallbackError');
-        if (deferReplyNotice(chatId, msg)) return true;
+        if (deferReplyNotice(chatId, msg, effectiveThreadId)) return true;
         if (await progress.fail(msg)) return true;
         await safeAnswer(chatId, prefixQuote ? `${prefixQuote}${escapeAmpLtGt(msg)}` : msg, {
           replyMarkup: getMainKeyboard(locale),
           ...(prefixQuote ? { isHtml: true } : {}),
+          ...(threadId !== undefined ? { threadId: effectiveThreadId } : {}),
         });
         return true;
       }
@@ -441,14 +458,17 @@ async function tryAgentAutonomousStep(
       if (isQuestion) {
         // Заглушка не встаёт рядом с настоящим ответом: пока ход открыт, она
         // откладывается до его конца, а индикатор просто исчезает.
-        if (deferReplyNotice(chatId, outageText)) return true;
+        if (deferReplyNotice(chatId, outageText, effectiveThreadId)) return true;
         if (await progress.fail(outageText)) return true;
-        await safeAnswer(chatId, outageText, { replyMarkup: getMainKeyboard() });
+        await safeAnswer(chatId, outageText, {
+          replyMarkup: getMainKeyboard(),
+          ...(threadId !== undefined ? { threadId: effectiveThreadId } : {}),
+        });
         return true;
       }
 
       // Не вопрос: текст не теряем — он уходит в инбокс-фоллбэк ниже.
-      deferReplyNotice(chatId, LLM_ERROR_TEXT);
+      deferReplyNotice(chatId, LLM_ERROR_TEXT, effectiveThreadId);
       return false;
     }
 
@@ -467,7 +487,11 @@ async function tryAgentAutonomousStep(
         ? buildAgentActionReplyMarkup(agentRes.steps, locale)
         : getMainKeyboard(locale);
 
-      await safeAnswer(chatId, reply, { replyMarkup, isHtml: true });
+      await safeAnswer(chatId, reply, {
+        replyMarkup,
+        isHtml: true,
+        ...(threadId !== undefined ? { threadId: effectiveThreadId } : {}),
+      });
       return true;
     }
 
@@ -478,6 +502,7 @@ async function tryAgentAutonomousStep(
       await safeAnswer(chatId, prefixQuote ? `${prefixQuote}${escapeAmpLtGt(msg)}` : msg, {
         replyMarkup: getMainKeyboard(locale),
         ...(prefixQuote ? { isHtml: true } : {}),
+        ...(threadId !== undefined ? { threadId: effectiveThreadId } : {}),
       });
       return true;
     }
@@ -597,6 +622,9 @@ async function handleDiaryPrefixMessage(
 
 export async function smartIngest(ctx: IngestContext): Promise<void> {
   const { userId, chatId, text, forwarded, prefixQuote, replyContext, startedAtMs } = ctx;
+  const threadId = normalizeTopicThreadId(
+    ctx.threadId === undefined ? currentReplyThreadId() : ctx.threadId,
+  );
   const userText = text.trim();
   if (!userText) return;
 
@@ -613,31 +641,33 @@ export async function smartIngest(ctx: IngestContext): Promise<void> {
   // 30-минутный скользящий TTL и запрет на провал в инбокс/парсер.
   let talkActive = false;
   if (!forwarded) {
-    talkActive = await isTalkModeActive(userId);
+    talkActive = await isTalkModeActive(userId, Date.now(), threadId);
     if (talkActive && matchTalkModeExit(userText)) {
-      await disableTalkMode(userId);
+      await disableTalkMode(userId, threadId);
       const user = await getUser(userId);
       const locale = normalizeLocale(user?.language, getOverlay().manifest.defaultLocale);
       const msg = t(locale, 'talk.disabled');
       await safeAnswer(chatId, prefixQuote ? `${prefixQuote}${escapeAmpLtGt(msg)}` : msg, {
         replyMarkup: getMainKeyboard(locale),
         ...(prefixQuote ? { isHtml: true } : {}),
+        ...(ctx.threadId !== undefined ? { threadId } : {}),
       });
       return;
     }
     if (!talkActive && matchTalkModeEnter(userText)) {
-      await enableTalkMode(userId);
+      await enableTalkMode(userId, Date.now(), TALK_MODE_TTL_MS, threadId);
       const user = await getUser(userId);
       const locale = normalizeLocale(user?.language, getOverlay().manifest.defaultLocale);
       const msg = t(locale, 'talk.enabled');
       await safeAnswer(chatId, prefixQuote ? `${prefixQuote}${escapeAmpLtGt(msg)}` : msg, {
         replyMarkup: getMainKeyboard(locale),
         ...(prefixQuote ? { isHtml: true } : {}),
+        ...(ctx.threadId !== undefined ? { threadId } : {}),
       });
       return;
     }
     if (talkActive) {
-      await enableTalkMode(userId);
+      await enableTalkMode(userId, Date.now(), TALK_MODE_TTL_MS, threadId);
     }
   }
 
@@ -652,6 +682,8 @@ export async function smartIngest(ctx: IngestContext): Promise<void> {
         replyContext,
         talkActive,
         startedAtMs,
+        undefined,
+        threadId,
       );
       if (handled) return;
     } catch (err) {
@@ -882,6 +914,7 @@ export async function handleVoiceMessage(
   messageId?: number,
   replyContext?: string,
   forwarded = false,
+  threadId?: number | null,
 ): Promise<void> {
   await runVoicePipeline({
     userId,
@@ -891,6 +924,7 @@ export async function handleVoiceMessage(
     messageId,
     forwarded,
     ...(replyContext ? { replyContext } : {}),
+    ...(threadId !== undefined ? { threadId } : {}),
   });
 }
 
@@ -1135,6 +1169,8 @@ interface VoicePipelineParams {
   replyContext?: string;
   /** Повтор: заглушка, которую надо обновить, а после успеха — убрать в корзину. */
   recoveryNote?: VoiceRecoveryNoteRef | null;
+  /** Ветка Forum Topics. */
+  threadId?: number | null;
 }
 
 /**
@@ -1156,6 +1192,9 @@ async function runVoicePipeline(params: VoicePipelineParams): Promise<void> {
     replyContext,
     recoveryNote,
   } = params;
+  const threadId = normalizeTopicThreadId(
+    params.threadId === undefined ? currentReplyThreadId() : params.threadId,
+  );
 
   const fail = async (
     reason: VoiceFailureReason,
@@ -1245,6 +1284,7 @@ async function runVoicePipeline(params: VoicePipelineParams): Promise<void> {
     ...(replyContext ? { replyContext } : {}),
     source: 'voice',
     startedAtMs: pipelineStartedAt,
+    threadId,
   });
 
   // Результат уже сохранён: только теперь аварийная заглушка уходит в корзину.
@@ -1297,6 +1337,8 @@ export interface PhotoMessageOptions {
   sourceType?: NoteSourceType;
   /** Контекст сообщения, на которое отвечает пользователь (`quote` / `reply_to_message`). */
   replyContext?: string;
+  /** Ветка Forum Topics. */
+  threadId?: number | null;
 }
 
 /**
@@ -1334,6 +1376,7 @@ export async function handlePhotoMessage(
     mimeType: options.mimeType,
     sourceType: options.sourceType,
     replyContext: options.replyContext,
+    threadId: options.threadId,
   });
 }
 
@@ -1377,6 +1420,7 @@ export async function handleDocumentMessage(
       mimeType: mime,
       sourceType: 'document',
       replyContext: options.replyContext,
+      threadId: options.threadId,
     });
     return;
   }
@@ -2919,6 +2963,8 @@ interface PhotoPipelineParams {
   replyContext?: string;
   /** Повтор: заглушка, которую надо обновить, а после успеха — убрать в корзину. */
   recoveryNote?: PhotoRecoveryNoteRef | null;
+  /** Ветка Forum Topics. */
+  threadId?: number | null;
 }
 
 const SIMPLE_FINANCE_KEYWORD_RE =
@@ -2951,6 +2997,9 @@ function visionTaskDueIso(task: VisionTask): string | null {
 async function runPhotoPipeline(params: PhotoPipelineParams): Promise<void> {
   const pipelineStartedAt = Date.now();
   const { userId, chatId, fileId, messageId, forwarded = false, replyContext, recoveryNote } = params;
+  const threadId = normalizeTopicThreadId(
+    params.threadId === undefined ? currentReplyThreadId() : params.threadId,
+  );
   const cleanCaption = (params.caption || '').trim();
   const replay = recoveryNote != null;
   const sourceType: NoteSourceType = params.sourceType ?? 'photo';
@@ -3192,6 +3241,7 @@ async function runPhotoPipeline(params: PhotoPipelineParams): Promise<void> {
         false,
         pipelineStartedAt,
         cleanCaption,
+        threadId,
       );
       if (handled) {
         await finalizeRecovery();
@@ -3511,6 +3561,8 @@ async function runPhotoPipeline(params: PhotoPipelineParams): Promise<void> {
           replyContext,
           false,
           pipelineStartedAt,
+          undefined,
+          threadId,
         );
         if (handled) {
           await finalizeRecovery();

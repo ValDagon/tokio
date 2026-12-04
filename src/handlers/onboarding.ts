@@ -45,7 +45,7 @@ import { createNote } from '../lib/dal/notes';
 import { createTask } from '../lib/dal/tasks';
 import { ensureUser, getUser, updateUser } from '../lib/dal/users';
 import { normalizeLocale, t, type LocaleCode } from '../lib/i18n';
-import { getAssistantName, getDemoSeed, getOverlay } from '../lib/overlay';
+import { getAssistantName, getDemoSeed, getOverlay, isTopicsUiHintsEnabled } from '../lib/overlay';
 import type { LiabilityQueue, OnboardingStep, UserRow } from '../lib/types';
 import { nowIso } from '../lib/utils';
 
@@ -535,6 +535,9 @@ export function stepFinalKeyboard(locale: LocaleCode = 'ru'): InlineKeyboardMark
   const rows: any[] = [];
   if (url) {
     rows.push([{ text: t(locale, 'onboarding.btnOpenApp'), web_app: { url } }]);
+  }
+  if (isTopicsUiHintsEnabled()) {
+    rows.push([{ text: t(locale, 'onboarding.btnSetupTopics'), callback_data: 'topics:setup' }]);
   }
   rows.push([
     { text: t(locale, 'onboarding.btnShowSummary'), callback_data: 'onboard:finish_status' },

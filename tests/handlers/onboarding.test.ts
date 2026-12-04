@@ -672,6 +672,25 @@ describe('Мастер первичной настройки (Onboarding Wizard)
       expect(text).toContain('ステップ 1 / 7');
     });
 
+    it('финальный шаг скрывает topics:setup по умолчанию и показывает при topicsUiHints: true', async () => {
+      await ensureUser(OTHER, 'Tester');
+      await updateUser(OTHER, { language: 'ru' });
+      const user = await getUser(OTHER);
+      const defaultFinal = getWizardStepContent('final', user!);
+      expect(defaultFinal.text).toContain('5 комнат');
+      expect(defaultFinal.keyboard.inline_keyboard.flat().map((b) => b.callback_data)).not.toContain(
+        'topics:setup',
+      );
+
+      setOverlayOverride({
+        manifest: { features: { topicsUiHints: true } },
+      } as unknown as OverlayOverride);
+      const enabledFinal = getWizardStepContent('final', user!);
+      expect(enabledFinal.keyboard.inline_keyboard.flat().map((b) => b.callback_data)).toContain(
+        'topics:setup',
+      );
+    });
+
     it('стартовые счета создаются на языке пользователя', async () => {
       await ensureUser(OTHER, 'Tester');
       await updateUser(OTHER, { language: 'en' });

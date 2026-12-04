@@ -616,4 +616,37 @@ describe('evaluateExecutiveOverload и overloadShieldBlock', () => {
     expect(talkPrompt.indexOf('РЕЖИМ СВОБОДНОГО РАЗГОВОРА (/talk)')).toBeGreaterThan(idx);
     expect(talkPrompt.slice(0, idx)).toBe(basePrompt.slice(0, basePrompt.indexOf(dateMarker)));
   });
+
+  it('topicDirective размещается в стабильном префиксе после customInstructions и строго до dateHeader', () => {
+    const dateMarker = 'ТЕКУЩЕЕ ВРЕМЯ И КАЛЕНДАРЬ:';
+    const customMarker = 'ВЫСШИЕ ПОЛЬЗОВАТЕЛЬСКИЕ ДИРЕКТИВЫ';
+    const basePrompt = buildSystemPrompt({
+      now: NOW,
+      mode: 'action',
+      profile: { customInstructions: 'Отвечай кратко.' },
+    });
+    const topicPrompt = buildSystemPrompt({
+      now: NOW,
+      mode: 'action',
+      profile: { customInstructions: 'Отвечай кратко.' },
+      topicDirective: 'Ветка «🎯 Фокус»: правило дня 1+3.',
+    });
+    const omittedPrompt = buildSystemPrompt({
+      now: NOW,
+      mode: 'action',
+      profile: { customInstructions: 'Отвечай кратко.' },
+      topicDirective: '   ',
+    });
+
+    expect(basePrompt).not.toContain('[КОНТЕКСТ ВЕТКИ]');
+    expect(omittedPrompt).toBe(basePrompt);
+    expect(topicPrompt).toContain('[КОНТЕКСТ ВЕТКИ]\nВетка «🎯 Фокус»: правило дня 1+3.');
+
+    const idxCustom = topicPrompt.indexOf(customMarker);
+    const idxTopic = topicPrompt.indexOf('[КОНТЕКСТ ВЕТКИ]');
+    const idxDate = topicPrompt.indexOf(dateMarker);
+    expect(idxCustom).toBeGreaterThan(0);
+    expect(idxTopic).toBeGreaterThan(idxCustom);
+    expect(idxDate).toBeGreaterThan(idxTopic);
+  });
 });

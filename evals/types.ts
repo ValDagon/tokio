@@ -1,4 +1,13 @@
 import type { AgentStopReason } from '../src/lib/agent/engine.js';
+import type { TopicRole } from '../src/lib/topics.js';
+
+export type EvalTurn =
+  | string
+  | {
+      text: string;
+      topicRole?: TopicRole | null;
+      threadId?: number | null;
+    };
 
 export type EvalSource = 'core' | 'overlay';
 
@@ -72,6 +81,7 @@ export interface EvalExpect {
   maxWriteOps?: number;
   forbiddenTools?: string[];
   expectedAnyTool?: string[];
+  expectedAllTools?: string[];
   stopReason?: ExpectedStopReason;
   noMarkdownTables?: boolean;
   allowRawToolNames?: boolean;
@@ -86,8 +96,10 @@ export interface EvalCase {
   category: EvalCategory;
   description: string;
   now?: string;
+  topicRole?: TopicRole;
+  threadId?: number;
   seed?: EvalSeed;
-  turns: string[];
+  turns: EvalTurn[];
   expect: EvalExpect;
 }
 

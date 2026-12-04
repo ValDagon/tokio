@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest';
 import '../../src/lib/agent/engine';
 import { listTools } from '../../src/lib/agent/registry';
 import { agentTools } from '../../src/lib/agent/tools/index';
+import { LOAD_TOOL_DOMAIN_NAME } from '../../src/lib/topics';
 
 function collectLeafStrings(node: unknown, path = ''): Array<{ path: string; value: string }> {
   if (typeof node === 'string') return [{ path, value: node }];
@@ -35,10 +36,11 @@ describe('agent boot path', () => {
     expect(names.has('get_settings')).toBe(true);
     expect(names.has('update_settings')).toBe(true);
     expect(names.has('create_account')).toBe(true);
+    expect(names.has(LOAD_TOOL_DOMAIN_NAME)).toBe(false);
   });
 
-  it('no locale string leaks a raw tool name from agentTools', () => {
-    const toolNames = agentTools.map((t) => t.name);
+  it('no locale string leaks a raw tool name from agentTools or load_tool_domain', () => {
+    const toolNames = [LOAD_TOOL_DOMAIN_NAME, ...agentTools.map((t) => t.name)];
     const pattern = new RegExp(`\\b(${toolNames.join('|')})\\b`);
     const localesDir = join(__dirname, '..', '..', 'locales');
     const leaks: string[] = [];

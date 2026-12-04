@@ -107,6 +107,14 @@ export async function getUser(userId: number): Promise<UserRow | null> {
   return row ? mapUser(row) : null;
 }
 
+/** Все зарегистрированные пользователи (в порядке `id`). */
+export async function listAllUsers(): Promise<UserRow[]> {
+  const rows = await db.all<UserDbRow>(sql`
+    SELECT ${sql.raw(USER_COLUMNS)} FROM users ORDER BY id ASC
+  `);
+  return rows.map(mapUser);
+}
+
 // ---------------------------------------------------------------------------
 // Создание
 // ---------------------------------------------------------------------------
