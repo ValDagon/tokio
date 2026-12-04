@@ -118,6 +118,7 @@ describe('T16 endpoints: tasks', () => {
       id: string;
       title: string;
       status: string;
+      item_type: string;
       notes: string | null;
       category_id: string | null;
       category_name: string | null;
@@ -134,6 +135,7 @@ describe('T16 endpoints: tasks', () => {
       id: expect.any(String),
       title: 'Купить молоко',
       status: 'todo',
+      item_type: 'task',
       notes: '2 литра',
       category_id: null,
       category_name: null,
@@ -171,6 +173,7 @@ describe('T16 endpoints: tasks', () => {
       id: String(created.id),
       title: 'Позвонить в банк',
       status: 'todo',
+      item_type: 'task',
       notes: null,
       category_id: null,
       category_name: null,
@@ -205,11 +208,26 @@ describe('T16 endpoints: tasks', () => {
       status: 'updated',
       id: String(created.id),
       title: 'Купить хлеб',
+      item_type: 'task',
       category_id: null,
       category_name: null,
       subcategory_id: null,
       subcategory_name: null,
     });
+
+    const asEvent = await tasksUpdate(
+      { id: created.id, item_type: 'event' },
+      mockCtx,
+    );
+    expect(asEvent).toMatchObject({ status: 'updated', item_type: 'event' });
+
+    const bday = await tasksCreate(
+      { title: 'День Рождения Мамы', due_at: '2027-01-15T08:00:00.000Z' },
+      mockCtx,
+    );
+    expect(bday.item_type).toBe('event');
+
+    await tasksUpdate({ id: created.id, item_type: 'task' }, mockCtx);
 
     const noChange = await tasksUpdate({ id: created.id }, mockCtx);
     expect(noChange).toEqual({ status: 'no change' });

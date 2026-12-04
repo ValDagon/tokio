@@ -310,7 +310,13 @@ describe('searchDocs', () => {
 
     const roomsAnswer = await searchDocs(USER_A, 'комнаты', 'комнаты');
     expect(roomsAnswer).toContain('/topics setup');
+    expect(roomsAnswer).toContain('/topics welcome');
+    expect(roomsAnswer).toContain('приветствие');
     expect(roomsAnswer).toContain('Thought Partner');
+
+    const eventsAnswer = await searchDocs(USER_A, 'фиксированные даты', 'задачи');
+    expect(eventsAnswer).toContain('событие');
+    expect(eventsAnswer).toContain('не переносятся');
 
     const stepsAnswer = await searchDocs(USER_A, 'микрошаги', 'микрошаги');
     expect(stepsAnswer).toContain('2–5 минут');

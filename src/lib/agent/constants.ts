@@ -122,7 +122,7 @@ export function isTaskOverdue(
 
 /** Считает активные задачи, просрочку и пропущенные приёмы лекарств (>30 мин от слота). */
 export function computeWorkloadMetrics(
-  tasks: readonly { dueAt?: string | null }[],
+  tasks: readonly { dueAt?: string | null; itemType?: string | null }[],
   doses: readonly { status: string; scheduledTime: string }[],
   timezone: string = FALLBACK_TIMEZONE,
   now: Date = new Date(),
@@ -135,7 +135,10 @@ export function computeWorkloadMetrics(
 
   const activeTodoCount = tasks.length;
   const overdueTaskCount = tasks.reduce(
-    (count, task) => (isTaskOverdue(task.dueAt, localDateStr, safeTimezone) ? count + 1 : count),
+    (count, task) =>
+      task.itemType !== 'event' && isTaskOverdue(task.dueAt, localDateStr, safeTimezone)
+        ? count + 1
+        : count,
     0,
   );
   const missedMedsCount = doses.reduce((count, dose) => {

@@ -751,6 +751,21 @@ describe('groupTasksByDay', () => {
       const unknown = resolvePersonaPresets(['custom_builtin'], [], t);
       expect(unknown).toEqual([{ id: 'custom_builtin', title: 'custom_builtin', desc: '' }]);
     });
+
+    it('never marks events as overdue in getOverdueBadgeText or groupTasksByDay', async () => {
+      const { getOverdueBadgeText, groupTasksByDay } = await import('./utils');
+      const fixedNow = new Date('2026-12-04T15:00:00').getTime();
+      const pastEvent: Task = {
+        ...baseTask,
+        id: 'ev-bday',
+        title: 'День Рождения Деда',
+        item_type: 'event',
+        due_at: '2026-12-01T08:00:00',
+      };
+      expect(getOverdueBadgeText(pastEvent, fixedNow)).toBeNull();
+      const groups = groupTasksByDay([pastEvent], fixedNow);
+      expect(groups.some((g) => g.id === 'overdue')).toBe(false);
+    });
   });
 });
 

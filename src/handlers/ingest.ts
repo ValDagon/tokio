@@ -25,7 +25,7 @@ import {
   type InsufficientFundsError,
 } from '../lib/dal/finances.js';
 import { createNote, deleteNote, getNote, updateNote } from '../lib/dal/notes.js';
-import { createTask } from '../lib/dal/tasks.js';
+import { createTask, isFixedDateEventTitle } from '../lib/dal/tasks.js';
 import {
   kvDelete,
   kvGet,
@@ -816,7 +816,8 @@ export async function smartIngest(ctx: IngestContext): Promise<void> {
     lower.includes('встреча') ||
     lower.includes('созвон') ||
     lower.includes('событие') ||
-    lower.includes('мероприятие');
+    lower.includes('мероприятие') ||
+    isFixedDateEventTitle(norm.cleanTitle || userText);
   const isTask =
     norm.category === 'task' ||
     norm.actionable ||

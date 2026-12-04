@@ -336,6 +336,24 @@ describe('tasksSummary', () => {
     expect(text).toContain('🗓 <b>Дальний горизонт и памятные даты (1 шт.):</b>');
     expect(text).toContain('_Чтобы закрыть задачу, напиши или наговори «выполнил [название]»._');
   });
+
+  it('не тянет будущие дни рождения в микро-фокус и не держит прошлые события в просрочке', async () => {
+    await ensureUser(USER);
+    await createTask(USER, {
+      title: 'День Рождения Мамы',
+      itemType: 'event',
+      dueAt: '2027-01-15T08:00:00.000Z',
+    });
+    await createTask(USER, {
+      title: 'Прошлый праздник',
+      itemType: 'event',
+      dueAt: '2026-11-01T08:00:00.000Z',
+    });
+
+    const text = await tasksSummary(USER, { now: NOW });
+    expect(text).not.toContain('1. День Рождения Мамы');
+    expect(text).not.toContain('Прошлый праздник');
+  });
 });
 
 describe('medsSummary', () => {

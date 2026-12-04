@@ -30,13 +30,14 @@ import {
   listTasks,
 } from '../lib/dal/tasks.js';
 import { ensureUser } from '../lib/dal/users.js';
-import type { RecurrenceRule, TaskRow, TaskStatus } from '../types.js';
+import type { RecurrenceRule, TaskItemType, TaskRow, TaskStatus } from '../types.js';
 
 /** `TaskResponseSchema` из routes.py. */
 interface TaskResponse {
   id: string;
   title: string;
   status: string;
+  item_type: TaskItemType;
   notes: string | null;
   category_id: string | null;
   category_name: string | null;
@@ -139,6 +140,7 @@ export default async function (
     id: String(task.id),
     title: task.title,
     status: task.status,
+    item_type: task.itemType,
     notes: task.notes,
     category_id: task.categoryId === null ? null : String(task.categoryId),
     category_name: task.categoryId === null ? null : categoryNames.get(task.categoryId) ?? null,

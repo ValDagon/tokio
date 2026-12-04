@@ -34,17 +34,19 @@ import { requireUserId, type EndpointCtx } from '../lib/auth.js';
 import {
   createTask,
   ensureSystemCategories,
+  inferTaskItemType,
   listCategories,
   listSubcategories,
 } from '../lib/dal/tasks.js';
 import { ensureUser } from '../lib/dal/users.js';
-import type { RecurrenceRule } from '../types.js';
+import type { RecurrenceRule, TaskItemType } from '../types.js';
 
 /** `TaskResponseSchema` из routes.py (id — строкой). */
 interface TaskResponse {
   id: string;
   title: string;
   status: string;
+  item_type: TaskItemType;
   notes: string | null;
   category_id: string | null;
   category_name: string | null;
@@ -183,11 +185,21 @@ export default async function (
       : // upstream: due_at = due_at or remind_at (or parse(notes) — не портировано)
         remindAt;
 
+  const rawItemType = optionalString(input, 'item_type');
+  let explicitItemType: TaskItemType | null = null;
+  if (rawItemType !== null && rawItemType.trim()) {
+    const normalizedType = rawItemType.trim().toLowerCase();
+    if (normalizedType !== 'task' && normalizedType !== 'event') {
+      throw new EndpointError('Invalid item_type', { code: 'BAD_REQUEST' });
+    }
+    explicitItemType = normalizedType;
+  }
+
   const created = await createTask(userId, {
     title,
     notes,
     status: 'todo',
-    itemType: 'task',
+    itemType: inferTaskItemType(title, explicitItemType),
     categoryId,
     subcategoryId,
     dueAt,
@@ -218,6 +230,7 @@ export default async function (
     id: String(created.id),
     title: created.title,
     status: created.status,
+    item_type: created.itemType,
     notes: created.notes,
     category_id: categoryId === null ? null : String(categoryId),
     category_name: categoryName,

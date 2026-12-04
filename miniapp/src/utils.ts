@@ -55,7 +55,7 @@ export function getOverdueBadgeText(
   referenceNow = Date.now(),
   locale: LocaleCode = getActiveLocale()
 ): string | null {
-  if (task.status !== 'todo') return null;
+  if (task.status !== 'todo' || task.item_type === 'event') return null;
   const now = referenceNow;
   const dateStr = task.due_at || task.remind_at;
   if (!dateStr) return null;
@@ -353,7 +353,9 @@ export function groupTasksByDay(
 
     const tTime = d.getTime();
     if (task.status === 'todo' && tTime < startOfToday) {
-      overdueTasks.push(task);
+      if (task.item_type !== 'event') {
+        overdueTasks.push(task);
+      }
     } else if (tTime >= startOfToday && tTime < startOfTomorrow) {
       todayTasks.push(task);
     } else if (tTime >= startOfTomorrow && tTime < startOfDayAfter) {

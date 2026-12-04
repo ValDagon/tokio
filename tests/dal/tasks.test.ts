@@ -27,6 +27,8 @@ import {
   ensureSystemCategories,
   findCategoryByName,
   getTask,
+  inferTaskItemType,
+  isFixedDateEventTitle,
   listCategories,
   listSubcategories,
   listTasks,
@@ -872,5 +874,58 @@ describe('tasks: item_type (task vs event) и авто-продвижение', 
     const updated = await getTask(USER, pastRecurring.id);
     expect(updated?.status).toBe('todo');
     expect(new Date(updated!.dueAt!).getTime()).toBeGreaterThan(new Date('2026-11-07T12:00:00.000Z').getTime());
+  });
+
+  it('autoAdvancePastEvents: сохраняет событие в день наступления в таймзоне пользователя и сдвигает только на следующий календарный день', async () => {
+    await db.run(sql`
+      INSERT INTO users (id, timezone) VALUES (${USER}, 'Europe/Belgrade')
+      ON CONFLICT (id) DO UPDATE SET timezone = 'Europe/Belgrade'
+    `);
+    const birthday = await createTask(USER, {
+      title: 'День Рождения Мамы',
+      itemType: 'event',
+      dueAt: '2026-12-04T08:00:00.000Z',
+      remindAt: '2026-12-04T07:00:00.000Z',
+      recurrence: { freq: 'yearly' },
+    });
+
+    // Тот же календарный день (2026-12-04 20:00 UTC = 21:00 Belgrade), хотя час события уже прошёл
+    const sameDay = await autoAdvancePastEvents(USER, new Date('2026-12-04T20:00:00.000Z'));
+    expect(sameDay).toEqual({ advanced: 0, completed: 0 });
+    expect((await getTask(USER, birthday.id))?.dueAt).toBe('2026-12-04T08:00:00.000Z');
+
+    // Следующий календарный день наступил в Белграде (2026-12-04T23:30Z = 2026-12-05 00:30 CET)
+    const nextDay = await autoAdvancePastEvents(USER, new Date('2026-12-04T23:30:00.000Z'));
+    expect(nextDay).toEqual({ advanced: 1, completed: 0 });
+    const updated = await getTask(USER, birthday.id);
+    expect(updated?.status).toBe('todo');
+    expect(updated?.dueAt).toBe('2027-12-04T08:00:00.000Z');
+    expect(updated?.remindAt).toBe('2027-12-04T07:00:00.000Z');
+  });
+
+  it('isFixedDateEventTitle / inferTaskItemType: отличает даты-события от действий к ним', () => {
+    for (const eventTitle of [
+      'День Рождения Мамы',
+      '8 Марта',
+      'День Учителя',
+      'Годовщина свадьбы',
+      "Mom's Birthday",
+    ]) {
+      expect(isFixedDateEventTitle(eventTitle), eventTitle).toBe(true);
+      expect(inferTaskItemType(eventTitle), eventTitle).toBe('event');
+    }
+
+    for (const actionTitle of [
+      'Купить подарок на день рождения мамы',
+      'Поздравить деда',
+      'Подготовиться к 8 марта',
+      'Починить кран',
+    ]) {
+      expect(isFixedDateEventTitle(actionTitle), actionTitle).toBe(false);
+      expect(inferTaskItemType(actionTitle), actionTitle).toBe('task');
+    }
+
+    expect(inferTaskItemType('День Рождения Мамы', 'task')).toBe('task');
+    expect(inferTaskItemType('Созвон с командой', 'event')).toBe('event');
   });
 });

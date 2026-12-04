@@ -18,6 +18,7 @@ import {
   deleteTask,
   ensureSystemCategories,
   getTask,
+  inferTaskItemType,
   listCategories as listTaskCategories,
   listSubcategories,
   listTasks,
@@ -688,7 +689,9 @@ export default async function (
     }
 
     if (method === 'POST') {
-      const itemType: TaskItemType = body.item_type === 'event' ? 'event' : 'task';
+      const explicitItemType: TaskItemType | undefined =
+        body.item_type === 'event' || body.item_type === 'task' ? body.item_type : undefined;
+      const itemType: TaskItemType = inferTaskItemType(body.title || '', explicitItemType);
       const created = await createTask(effectiveUserId, {
         title: body.title || '',
         notes: body.notes ?? null,

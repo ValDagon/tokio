@@ -22,11 +22,18 @@
  *  - `auto_detect_tasks` — порт `auto_detect_completed_task` без LLM-вызовов.
  */
 
-import type { RecurrenceRule, TaskCategoryRow, TaskRow, TaskSubcategoryRow } from '../../../types';
+import type {
+  RecurrenceRule,
+  TaskCategoryRow,
+  TaskItemType,
+  TaskRow,
+  TaskSubcategoryRow,
+} from '../../../types';
 import {
   completeTask,
   createTask,
   ensureSystemCategories,
+  inferTaskItemType,
   listCategories,
   listSubcategories,
   listTasks,
@@ -127,6 +134,21 @@ function readMoment(value: unknown, ctx: ToolContext, label: string): Moment {
     };
   }
   return { ok: true, value: parsed };
+}
+
+type ItemTypeParse = { ok: true; value: TaskItemType | undefined } | { ok: false; content: string };
+
+function readItemType(raw: unknown): ItemTypeParse {
+  if (raw === undefined || raw === null) return { ok: true, value: undefined };
+  if (typeof raw !== 'string') {
+    return { ok: false, content: 'item_type должен быть "task" или "event".' };
+  }
+  const normalized = raw.trim().toLowerCase();
+  if (!normalized) return { ok: true, value: undefined };
+  if (normalized === 'task' || normalized === 'event') {
+    return { ok: true, value: normalized };
+  }
+  return { ok: false, content: 'item_type должен быть "task" или "event".' };
 }
 
 /** Напоминание: `remind_in_minutes` приоритетнее `remind_at` (паритет с upstream). */
@@ -455,6 +477,9 @@ async function setReminder(args: ToolArgs, ctx: ToolContext): Promise<ToolOutcom
   const recurrence = readRecurrence(args.recurrence);
   if (!recurrence.ok) return fail(recurrence.content);
 
+  const itemTypeParsed = readItemType(args.item_type);
+  if (!itemTypeParsed.ok) return fail(itemTypeParsed.content);
+
   const notes = args.notes === undefined ? null : asText(args.notes);
   const categoryName = asText(args.category_name);
   const subcategoryName = asText(args.subcategory_name);
@@ -466,6 +491,7 @@ async function setReminder(args: ToolArgs, ctx: ToolContext): Promise<ToolOutcom
 
     const task = await createTask(ctx.userId, {
       title,
+      itemType: inferTaskItemType(title, itemTypeParsed.value),
       categoryId: resolved.categoryId,
       subcategoryId: resolved.subcategoryId,
       notes,
@@ -484,6 +510,7 @@ async function setReminder(args: ToolArgs, ctx: ToolContext): Promise<ToolOutcom
       data: {
         task_id: task.id,
         title: task.title,
+        item_type: task.itemType,
         category_id: task.categoryId,
         subcategory_id: task.subcategoryId,
         subcategory_name: resolved.resolvedSubcategoryName,
@@ -518,6 +545,9 @@ async function addTask(args: ToolArgs, ctx: ToolContext): Promise<ToolOutcome> {
   const recurrence = readRecurrence(args.recurrence);
   if (!recurrence.ok) return fail(recurrence.content);
 
+  const itemTypeParsed = readItemType(args.item_type);
+  if (!itemTypeParsed.ok) return fail(itemTypeParsed.content);
+
   const steps = asSteps(args.steps);
   if (steps === null) return fail('steps — массив строк с короткими шагами задачи.');
 
@@ -529,9 +559,11 @@ async function addTask(args: ToolArgs, ctx: ToolContext): Promise<ToolOutcome> {
     const resolved = await resolveCategoryAndSubcategory(ctx, categoryName, subcategoryName);
     const remindAt = reminder.value;
     const dueAt = due.value ?? remindAt;
+    const itemType = inferTaskItemType(title, itemTypeParsed.value);
 
     const task = await createTask(ctx.userId, {
       title,
+      itemType,
       categoryId: resolved.categoryId,
       subcategoryId: resolved.subcategoryId,
       notes,
@@ -568,7 +600,7 @@ async function addTask(args: ToolArgs, ctx: ToolContext): Promise<ToolOutcome> {
             : subcategoryName
               ? `без категории, подкатегория «${subcategoryName}» не найдена`
               : 'без категории';
-    let content = `Записал задачу: «${task.title}» (категория: ${categoryPart})${recDesc}${remindDesc}`;
+    let content = `${task.itemType === 'event' ? 'Записал событие' : 'Записал задачу'}: «${task.title}» (категория: ${categoryPart})${recDesc}${remindDesc}`;
     if (stepsCreated > 0) content += ` с ${stepsCreated} шагами`;
 
     return {
@@ -577,6 +609,7 @@ async function addTask(args: ToolArgs, ctx: ToolContext): Promise<ToolOutcome> {
       data: {
         task_id: task.id,
         title: task.title,
+        item_type: task.itemType,
         category_id: task.categoryId,
         category_name: resolved.resolvedCategoryName ?? categoryName,
         subcategory_id: task.subcategoryId,
@@ -599,6 +632,7 @@ async function addTask(args: ToolArgs, ctx: ToolContext): Promise<ToolOutcome> {
 
 interface BatchLine {
   title: string;
+  itemType: TaskItemType;
   categoryName: string | null;
   subcategoryName: string | null;
   notes: string | null;
@@ -636,6 +670,8 @@ async function addTasksBatch(args: ToolArgs, ctx: ToolContext): Promise<ToolOutc
     if (!due.ok) return fail(due.content);
     const recurrence = readRecurrence(entry.recurrence);
     if (!recurrence.ok) return fail(recurrence.content);
+    const itemTypeParsed = readItemType(entry.item_type);
+    if (!itemTypeParsed.ok) return fail(itemTypeParsed.content);
 
     const moment = reminder.value ?? due.value;
     const categoryName = asText(entry.category_name) ?? asText(entry.category);
@@ -643,6 +679,7 @@ async function addTasksBatch(args: ToolArgs, ctx: ToolContext): Promise<ToolOutc
 
     parsed.push({
       title,
+      itemType: inferTaskItemType(title, itemTypeParsed.value),
       categoryName,
       subcategoryName,
       notes: asText(entry.notes),
@@ -666,6 +703,7 @@ async function addTasksBatch(args: ToolArgs, ctx: ToolContext): Promise<ToolOutc
       );
       const task = await createTask(ctx.userId, {
         title: line.title,
+        itemType: line.itemType,
         categoryId: resolved.categoryId,
         subcategoryId: resolved.subcategoryId,
         notes: line.notes,
@@ -763,6 +801,8 @@ async function listTasksTool(args: ToolArgs, ctx: ToolContext): Promise<ToolOutc
   const includeSteps = args.include_steps === true || idRes.value !== undefined;
   const categoryName = asText(args.category_name);
   const subcategoryName = asText(args.subcategory_name);
+  const itemTypeParsed = readItemType(args.item_type);
+  if (!itemTypeParsed.ok) return fail(itemTypeParsed.content);
 
   try {
     const allCategories = await listCategories(ctx.userId);
@@ -774,6 +814,9 @@ async function listTasksTool(args: ToolArgs, ctx: ToolContext): Promise<ToolOutc
       : await listTasks(ctx.userId, { status: 'todo', limit: 500 });
 
     let roots = all.filter((task) => task.parentId === null && task.status === 'todo');
+    if (itemTypeParsed.value) {
+      roots = roots.filter((task) => task.itemType === itemTypeParsed.value);
+    }
     if (idRes.value !== undefined) {
       roots = roots.filter((task) => task.id === idRes.value);
       if (roots.length === 0) {
@@ -857,13 +900,14 @@ async function listTasksTool(args: ToolArgs, ctx: ToolContext): Promise<ToolOutc
       const steps = stepsByParent.get(task.id) ?? 0;
       const sub = steps > 0 ? ` (${steps} шагов)` : '';
       const rec = task.recurrence ? ` 🔁 ${recurrenceRu(task.recurrence)}` : '';
+      const kindTag = task.itemType === 'event' ? ' [событие]' : '';
       const remindAt = fromIso(task.remindAt);
       const dueAt = fromIso(task.dueAt);
       const remind = remindAt ? ` ⏰ ${shortDate(remindAt, ctx.timezone)}` : '';
       const dueShort = dueAt ? formatDate(dueAt, ctx.timezone).slice(0, 5) : '';
       const remindShort = remindAt ? formatDate(remindAt, ctx.timezone).slice(0, 5) : '';
       const due = dueAt && (!remindAt || dueShort !== remindShort) ? ` 📅 ${dueShort}` : '';
-      lines.push(`• ${task.title}${cat}${rec}${remind}${due}${sub} [#${task.id}]`);
+      lines.push(`• ${task.title}${kindTag}${cat}${rec}${remind}${due}${sub} [#${task.id}]`);
       if (includeSteps) {
         if (task.notes?.trim()) {
           lines.push(`  📝 ${task.notes.trim()}`);
@@ -884,6 +928,7 @@ async function listTasksTool(args: ToolArgs, ctx: ToolContext): Promise<ToolOutc
         tasks: top.map((task) => ({
           id: task.id,
           title: task.title,
+          item_type: task.itemType,
           category: task.categoryId === null ? null : (categories.get(task.categoryId) ?? null),
           subcategory: task.subcategoryId === null ? null : (subMap.get(task.subcategoryId) ?? null),
           remind_at: task.remindAt,
@@ -930,6 +975,8 @@ async function updateTaskTool(args: ToolArgs, ctx: ToolContext): Promise<ToolOut
   if (!due.ok) return fail(due.content);
   const recurrence = readRecurrence(args.recurrence);
   if (!recurrence.ok) return fail(recurrence.content);
+  const itemTypeParsed = readItemType(args.item_type);
+  if (!itemTypeParsed.ok) return fail(itemTypeParsed.content);
 
   const steps = asSteps(args.steps);
   if (steps === null) return fail('steps — массив строк с короткими шагами задачи.');
@@ -1051,6 +1098,11 @@ async function updateTaskTool(args: ToolArgs, ctx: ToolContext): Promise<ToolOut
       }
     }
 
+    if (itemTypeParsed.value !== undefined) {
+      patch.itemType = itemTypeParsed.value;
+      changes.push(`тип: ${itemTypeParsed.value === 'event' ? 'событие' : 'задача'}`);
+    }
+
     const hasStepMutation = steps !== undefined && (steps.length > 0 || stepsMode === 'replace');
     if (changes.length === 0 && !hasStepMutation) {
       return fail(`Для задачи «${task.title}» не указано никаких изменений.`);
@@ -1140,6 +1192,7 @@ async function updateTaskTool(args: ToolArgs, ctx: ToolContext): Promise<ToolOut
       data: {
         task_id: updated.id,
         title: updated.title,
+        item_type: updated.itemType,
         category_id: updated.categoryId,
         subcategory_id: updated.subcategoryId,
         notes: updated.notes,
@@ -1318,6 +1371,12 @@ export const tasksTools: Tool[] = [
           type: 'string',
           description: 'Подкатегория.',
         },
+        item_type: {
+          type: 'string',
+          enum: ['task', 'event'],
+          description:
+            'Тип: "event" для событий и фиксированных дат (дни рождения, праздники, встречи — не копятся в просрочке), иначе "task".',
+        },
       },
       required: ['title'],
     },
@@ -1332,6 +1391,12 @@ export const tasksTools: Tool[] = [
       type: 'object',
       properties: {
         title: { type: 'string', description: 'Название.' },
+        item_type: {
+          type: 'string',
+          enum: ['task', 'event'],
+          description:
+            'Тип: "event" для событий и фиксированных дат (дни рождения, праздники, встречи — не переносятся в просрочку), иначе "task".',
+        },
         category_name: {
           type: 'string',
           description: 'Категория.',
@@ -1375,6 +1440,11 @@ export const tasksTools: Tool[] = [
             type: 'object',
             properties: {
               title: { type: 'string', description: 'Название (обяз.).' },
+              item_type: {
+                type: 'string',
+                enum: ['task', 'event'],
+                description: 'Тип: "event" для фиксированных дат/событий, иначе "task".',
+              },
               category_name: { type: 'string', description: 'Категория.' },
               subcategory_name: { type: 'string', description: 'Подкатегория.' },
               notes: { type: 'string', description: 'Детали.' },
@@ -1429,6 +1499,11 @@ export const tasksTools: Tool[] = [
           type: 'string',
           description: 'Фильтр по подкатегории.',
         },
+        item_type: {
+          type: 'string',
+          enum: ['task', 'event'],
+          description: 'Опционально: фильтр по типу ("task" или "event").',
+        },
       },
       required: [],
     },
@@ -1445,6 +1520,11 @@ export const tasksTools: Tool[] = [
         task_id: { type: 'number', description: 'Точный ID задачи из списка.' },
         query: { type: 'string', description: 'Название или фрагмент (если без task_id).' },
         new_title: { type: 'string', description: 'Новое название.' },
+        item_type: {
+          type: 'string',
+          enum: ['task', 'event'],
+          description: 'Сменить тип: "event" (фиксированная дата/событие) или "task".',
+        },
         remind_at: { type: 'string', description: 'Напоминание ISO-8601.' },
         remind_in_minutes: {
           type: 'integer',

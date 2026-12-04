@@ -28,6 +28,7 @@ export interface TopicBinding {
   threadId: number;
   name: string;
   createdAt?: string;
+  welcomedAt?: string;
 }
 
 export interface TopicsPrefs {

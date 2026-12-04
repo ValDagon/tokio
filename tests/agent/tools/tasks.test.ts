@@ -83,6 +83,7 @@ interface ReminderData {
 interface AddTaskData {
   task_id: number;
   title: string;
+  item_type: 'task' | 'event';
   category_id: number | null;
   category_name: string | null;
   notes: string | null;
@@ -110,6 +111,7 @@ interface ListData {
   tasks: Array<{
     id: number;
     title: string;
+    item_type: 'task' | 'event';
     category: string | null;
     remind_at: string | null;
     due_at: string | null;
@@ -123,6 +125,7 @@ interface ListData {
 interface UpdateData {
   task_id: number;
   title: string;
+  item_type: 'task' | 'event';
   category_id: number | null;
   notes: string | null;
   due_at: string | null;
@@ -1353,5 +1356,37 @@ describe('контекстные шаги в list_tasks и update_task', () => {
     expect((await run('update_task', { task_id: root.id, steps_mode: 'replace' })).ok).toBe(false);
     expect((await run('update_task', { task_id: alien.id, steps: ['Взлом'] }, contextFor(USER_A))).ok).toBe(false);
     expect(await listTasks(USER_B, { parentId: alien.id })).toEqual([]);
+  });
+
+  it('add_task автоопределяет день рождения как event, уважает явный item_type, а update_task/list_tasks работают с item_type', async () => {
+    const bday = await run('add_task', {
+      title: 'День Рождения Мамы',
+      due_at: '2027-01-15T08:00:00Z',
+      recurrence: { freq: 'yearly' },
+    });
+    expect(bday.ok).toBe(true);
+    expect((bday.data as AddTaskData).item_type).toBe('event');
+
+    const explicitTask = await run('add_task', {
+      title: 'День Рождения друга',
+      item_type: 'task',
+      due_at: '2027-02-01T08:00:00Z',
+    });
+    expect(explicitTask.ok).toBe(true);
+    expect((explicitTask.data as AddTaskData).item_type).toBe('task');
+
+    const switched = await run('update_task', {
+      task_id: (explicitTask.data as AddTaskData).task_id,
+      item_type: 'event',
+    });
+    expect(switched.ok).toBe(true);
+    expect((switched.data as UpdateData).item_type).toBe('event');
+
+    const listedEvents = await run('list_tasks', { item_type: 'event' });
+    expect(listedEvents.ok).toBe(true);
+    const listData = listedEvents.data as ListData;
+    expect(listData.count).toBe(2);
+    expect(listData.tasks.every((t) => t.item_type === 'event')).toBe(true);
+    expect(listedEvents.content).toContain('[событие]');
   });
 });

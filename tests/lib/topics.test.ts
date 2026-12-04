@@ -1038,6 +1038,90 @@ describe('Room welcomes, /whatsnew auto-delivery & admin broadcast', () => {
     expect(String(welcomes2[4]!.params.text)).toContain('read-only');
   });
 
+  it('/topics setup delivers missing welcomes to pre-existing bound rooms, persists welcomedAt, and /topics welcome resends', async () => {
+    // Pre-existing bindings created before welcomedAt existed
+    await saveUserPrefs(USER, {
+      topics: {
+        bindings: {
+          inbox: { threadId: 501, name: '📥 Инбокс' },
+          focus: { threadId: 502, name: '🎯 Фокус' },
+          finance: { threadId: 503, name: '💳 Финансы' },
+          diary: { threadId: 504, name: '📓 Дневник' },
+          partner: { threadId: 505, name: '🧠 Thought Partner' },
+        },
+      },
+    });
+
+    await routeMessage(makeMessage('/topics setup'));
+    const sent = callsOf('sendMessage');
+    expect(sent[0]!.params.message_thread_id).toBeUndefined();
+    expect(String(sent[0]!.params.text)).toContain('отправил приветственные сообщения в 5 комнат');
+    const welcomes = sent.filter((c) => typeof c.params.message_thread_id === 'number');
+    expect(welcomes).toHaveLength(5);
+    expect(welcomes.map((w) => w.params.message_thread_id)).toEqual([501, 502, 503, 504, 505]);
+
+    const prefsAfter = await loadUserPrefs(USER);
+    for (const role of TOPIC_ROLES) {
+      expect(prefsAfter.topics?.bindings?.[role]?.welcomedAt).toBeTruthy();
+    }
+
+    // Second /topics setup is completely idempotent (0 welcomes)
+    resetApi();
+    await routeMessage(makeMessage('/topics setup'));
+    const sentRepeat = callsOf('sendMessage');
+    expect(sentRepeat).toHaveLength(1);
+    expect(String(sentRepeat[0]!.params.text)).toContain(t('ru', 'topics.setupAlreadyDone'));
+
+    // Explicit /topics welcome resends welcomes to all bound rooms
+    resetApi();
+    await routeMessage(makeMessage('/topics welcome'));
+    const sentResend = callsOf('sendMessage');
+    expect(String(sentResend[0]!.params.text)).toContain('5');
+    expect(sentResend.filter((c) => typeof c.params.message_thread_id === 'number')).toHaveLength(5);
+  });
+
+  it('deliverRoomWelcomes never falls back to General on 400 thread-not-found and recreates missing topic', async () => {
+    await saveUserPrefs(USER, {
+      topics: {
+        bindings: {
+          inbox: { threadId: 601, name: '📥 Инбокс' },
+          focus: { threadId: 602, name: '🎯 Фокус', welcomedAt: '2026-12-04T10:00:00.000Z' },
+          finance: { threadId: 603, name: '💳 Финансы', welcomedAt: '2026-12-04T10:00:00.000Z' },
+          diary: { threadId: 604, name: '📓 Дневник', welcomedAt: '2026-12-04T10:00:00.000Z' },
+          partner: { threadId: 605, name: '🧠 Thought Partner', welcomedAt: '2026-12-04T10:00:00.000Z' },
+        },
+      },
+    });
+
+    const defaultSend = api.sendMessage as (params: Record<string, unknown>) => Promise<unknown>;
+    (api as Record<string, unknown>).sendMessage = vi.fn(async (params: Record<string, unknown>) => {
+      if (params.message_thread_id === 601) {
+        throw new BotApiError('sendMessage', 400, 'Bad Request: message thread not found');
+      }
+      return defaultSend(params);
+    });
+    (api as Record<string, unknown>).createForumTopic = vi.fn(async (params: { name: string }) => ({
+      message_thread_id: 777,
+      name: params.name,
+    }));
+
+    await routeMessage(makeMessage('/topics setup'));
+
+    const sent = callsOf('sendMessage');
+    // Only the summary message goes to General (no welcome leak into General)
+    const generalMessages = sent.filter((c) => c.params.message_thread_id === undefined);
+    expect(generalMessages).toHaveLength(1);
+    expect(String(generalMessages[0]!.params.text)).toContain('отправил приветственные сообщения в 1 комнат');
+
+    const recreatedWelcomes = sent.filter((c) => c.params.message_thread_id === 777);
+    expect(recreatedWelcomes).toHaveLength(1);
+    expect(String(recreatedWelcomes[0]!.params.text)).toContain('Инбокс');
+
+    const prefsAfter = await loadUserPrefs(USER);
+    expect(prefsAfter.topics?.bindings?.inbox?.threadId).toBe(777);
+    expect(prefsAfter.topics?.bindings?.inbox?.welcomedAt).toBeTruthy();
+  });
+
   it('/whatsnew displays release card, marks seen, and avoids duplicate auto-show', async () => {
     await db.run('UPDATE users SET created_at = :createdAt WHERE id = :id', {
       createdAt: '2026-11-01T10:00:00.000Z',

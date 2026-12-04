@@ -119,6 +119,7 @@ import {
   TOPIC_ROLES,
   createTopicThreadStore,
   isIgnoredBotOrServiceMessage,
+  isTopicThreadNotFoundError,
   isTopicsDisabledError,
   normalizeTopicThreadId,
   parseTopicRole,
@@ -1508,6 +1509,12 @@ function buildWhatsNewKeyboard(locale: LocaleCode, allTopicsBound: boolean): Inl
   return { inline_keyboard: rows };
 }
 
+interface RoomWelcomeTarget {
+  role: TopicRole;
+  threadId: number;
+  isNew: boolean;
+}
+
 async function setupTopicsForUser(
   userId: number,
   chatId: number,
@@ -1515,18 +1522,22 @@ async function setupTopicsForUser(
 ): Promise<{
   reply: string;
   createdCount: number;
-  createdRooms: Array<{ role: TopicRole; threadId: number }>;
+  roomsToWelcome: RoomWelcomeTarget[];
 }> {
   const prefs = await loadUserPrefs(userId).catch((): UserPrefs => ({}));
   const bindings = { ...(prefs.topics?.bindings ?? {}) };
   const createdLines: string[] = [];
-  const createdRooms: Array<{ role: TopicRole; threadId: number }> = [];
+  const roomsToWelcome: RoomWelcomeTarget[] = [];
   let failedBotFather = false;
   let otherFailed = false;
 
   for (const role of TOPIC_ROLES) {
     const existing = bindings[role];
-    if (existing && normalizeTopicThreadId(existing.threadId) !== null) {
+    const existingTid = existing ? normalizeTopicThreadId(existing.threadId) : null;
+    if (existing && existingTid !== null) {
+      if (!existing.welcomedAt) {
+        roomsToWelcome.push({ role, threadId: existingTid, isNew: false });
+      }
       continue;
     }
     const displayName = t(locale, `topics.role_${role}`);
@@ -1540,7 +1551,7 @@ async function setupTopicsForUser(
       if (createdTid !== null) {
         bindings[role] = { threadId: createdTid, name: displayName, createdAt: nowIso() };
         createdLines.push(`• <b>${escapeAmpLtGt(displayName)}</b> (<code>#${createdTid}</code>)`);
-        createdRooms.push({ role, threadId: createdTid });
+        roomsToWelcome.push({ role, threadId: createdTid, isNew: true });
       } else {
         otherFailed = true;
         break;
@@ -1568,7 +1579,10 @@ async function setupTopicsForUser(
 
   let reply: string;
   if (createdLines.length === 0 && !failedBotFather && !otherFailed) {
-    reply = t(locale, 'topics.setupAlreadyDone');
+    reply =
+      roomsToWelcome.length > 0
+        ? t(locale, 'topics.setupWelcomesSent', { count: roomsToWelcome.length })
+        : t(locale, 'topics.setupAlreadyDone');
   } else if (createdLines.length > 0 && !failedBotFather && !otherFailed) {
     reply = t(locale, 'topics.setupCreated', { list: createdLines.join('\n') });
   } else if (failedBotFather && createdLines.length === 0) {
@@ -1581,23 +1595,79 @@ async function setupTopicsForUser(
     reply = t(locale, 'topics.botFatherHint');
   }
 
-  return { reply, createdCount: createdLines.length, createdRooms };
+  return { reply, createdCount: createdLines.length, roomsToWelcome };
 }
 
-async function sendRoomWelcomes(
+async function deliverRoomWelcomes(
+  userId: number,
   chatId: number,
   locale: LocaleCode,
-  createdRooms: ReadonlyArray<{ role: TopicRole; threadId: number }>,
+  rooms: ReadonlyArray<RoomWelcomeTarget>,
 ): Promise<void> {
-  for (const room of createdRooms) {
+  if (rooms.length === 0) return;
+
+  const prefs = await loadUserPrefs(userId).catch((): UserPrefs => ({}));
+  const bindings = { ...(prefs.topics?.bindings ?? {}) };
+  let changed = false;
+
+  for (const room of rooms) {
+    const text = t(locale, `topics.welcome_${room.role}`);
     try {
-      await sendTopicMessage(chatId, room.threadId, {
-        text: t(locale, `topics.welcome_${room.role}`),
+      await api.sendMessage({
+        chat_id: chatId,
+        message_thread_id: room.threadId,
+        text,
         parse_mode: 'HTML',
       });
-    } catch {
+      const prev = bindings[room.role];
+      bindings[room.role] = {
+        threadId: prev?.threadId ?? room.threadId,
+        name: prev?.name ?? t(locale, `topics.role_${room.role}`),
+        ...(prev?.createdAt ? { createdAt: prev.createdAt } : {}),
+        welcomedAt: nowIso(),
+      };
+      changed = true;
+    } catch (err) {
+      if (!room.isNew && isTopicThreadNotFoundError(err)) {
+        try {
+          const displayName = t(locale, `topics.role_${room.role}`);
+          const recreated = await api.createForumTopic({
+            chat_id: chatId,
+            name: displayName,
+            icon_color: TOPIC_PRESETS[room.role].iconColor,
+          });
+          const newTid = normalizeTopicThreadId(recreated?.message_thread_id);
+          if (newTid !== null) {
+            bindings[room.role] = { threadId: newTid, name: displayName, createdAt: nowIso() };
+            changed = true;
+            await api.sendMessage({
+              chat_id: chatId,
+              message_thread_id: newTid,
+              text,
+              parse_mode: 'HTML',
+            });
+            bindings[room.role] = {
+              ...bindings[room.role]!,
+              welcomedAt: nowIso(),
+            };
+          }
+        } catch {
+          // не срываем общий ход, если пересоздание комнаты не удалось
+        }
+      }
       // приветствие внутри комнаты не должно срывать результат настройки
     }
+  }
+
+  if (changed) {
+    await saveUserPrefs(userId, {
+      ...prefs,
+      topics: {
+        ...(prefs.topics ?? {}),
+        routeProactivePushes: prefs.topics?.routeProactivePushes ?? true,
+        bindings,
+      },
+    });
   }
 }
 
@@ -1777,13 +1847,39 @@ async function handleTopics(
   const arg = parts[1] ?? '';
 
   if (sub === 'setup' || sub === 'создать' || sub === 'настроить') {
-    const { reply, createdRooms } = await setupTopicsForUser(userId, chatId, locale);
+    const { reply, roomsToWelcome } = await setupTopicsForUser(userId, chatId, locale);
     await safeAnswer(chatId, reply, {
       isHtml: true,
       replyMarkup: getMainKeyboard(locale),
       threadId: tid,
     });
-    await sendRoomWelcomes(chatId, locale, createdRooms);
+    await deliverRoomWelcomes(userId, chatId, locale, roomsToWelcome);
+    return;
+  }
+
+  if (sub === 'welcome' || sub === 'welcomes' || sub === 'приветствие' || sub === 'приветствия') {
+    const prefs = await loadUserPrefs(userId).catch((): UserPrefs => ({}));
+    const boundRooms: RoomWelcomeTarget[] = [];
+    for (const role of TOPIC_ROLES) {
+      const boundTid = normalizeTopicThreadId(prefs.topics?.bindings?.[role]?.threadId);
+      if (boundTid !== null) {
+        boundRooms.push({ role, threadId: boundTid, isNew: false });
+      }
+    }
+    if (boundRooms.length === 0) {
+      await safeAnswer(chatId, t(locale, 'topics.welcomeNoRooms'), {
+        isHtml: true,
+        replyMarkup: getMainKeyboard(locale),
+        threadId: tid,
+      });
+      return;
+    }
+    await safeAnswer(chatId, t(locale, 'topics.welcomesResent', { count: boundRooms.length }), {
+      isHtml: true,
+      replyMarkup: getMainKeyboard(locale),
+      threadId: tid,
+    });
+    await deliverRoomWelcomes(userId, chatId, locale, boundRooms);
     return;
   }
 
@@ -2995,13 +3091,13 @@ export async function routeCallback(callback: CallbackQuery): Promise<void> {
   if (data === 'topics:setup') {
     const locale = await loadUserLocale(userId);
     await answerCallback(callbackId);
-    const { reply, createdRooms } = await setupTopicsForUser(userId, chatId, locale);
+    const { reply, roomsToWelcome } = await setupTopicsForUser(userId, chatId, locale);
     await safeAnswer(chatId, reply, {
       isHtml: true,
       replyMarkup: getMainKeyboard(locale),
       threadId: ctx.threadId ?? currentReplyThreadId(),
     });
-    await sendRoomWelcomes(chatId, locale, createdRooms);
+    await deliverRoomWelcomes(userId, chatId, locale, roomsToWelcome);
     return;
   }
 

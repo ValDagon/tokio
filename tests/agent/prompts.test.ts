@@ -335,6 +335,7 @@ describe('computeWorkloadMetrics', () => {
     const metrics = computeWorkloadMetrics(
       [
         { dueAt: '2026-11-05' },
+        { dueAt: '2026-11-05', itemType: 'event' },
         { dueAt: '2026-11-06T08:00:00Z' },
         { dueAt: '2026-11-06' },
         { dueAt: null },
@@ -349,7 +350,7 @@ describe('computeWorkloadMetrics', () => {
     );
 
     expect(metrics).toEqual({
-      activeTodoCount: 4,
+      activeTodoCount: 5,
       overdueTaskCount: 1,
       missedMedsCount: 1,
     });

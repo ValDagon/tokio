@@ -1023,7 +1023,12 @@ export async function tasksSummary(userId: number, opts: SummaryOptions = {}): P
 
   const focusLimit = prefs.adhd?.focusLimit ?? 3;
   const focus = roots
-    .filter((task) => task.dueAt !== null && dateKey(new Date(task.dueAt), timeZone) <= today)
+    .filter((task) => {
+      if (task.dueAt === null) return false;
+      const dueKey = dateKey(new Date(task.dueAt), timeZone);
+      if (task.itemType === 'event') return dueKey === today;
+      return dueKey <= today;
+    })
     .sort(byDueThenCreated)
     .slice(0, focusLimit);
 

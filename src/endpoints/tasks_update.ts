@@ -32,7 +32,7 @@ import {
   updateTask,
   type TaskPatch,
 } from '../lib/dal/tasks.js';
-import type { RecurrenceRule, TaskStatus } from '../types.js';
+import type { RecurrenceRule, TaskItemType, TaskStatus } from '../types.js';
 
 const RECURRENCE_FREQS: readonly RecurrenceRule['freq'][] = [
   'daily',
@@ -125,6 +125,13 @@ export default async function (
   if (isSet(input, 'status')) {
     patch.status = stringValue(input, 'status') as TaskStatus;
   }
+  if (isSet(input, 'item_type')) {
+    const rawType = stringValue(input, 'item_type').trim().toLowerCase();
+    if (rawType !== 'task' && rawType !== 'event') {
+      throw new EndpointError('Invalid item_type', { code: 'BAD_REQUEST' });
+    }
+    patch.itemType = rawType as TaskItemType;
+  }
   if (isSet(input, 'remind_at')) {
     // upstream: `parse_datetime_ru(x) if x else None` — пустая строка очищает поле
     const raw = stringValue(input, 'remind_at');
@@ -171,6 +178,7 @@ export default async function (
     status: 'updated',
     id: String(updated.id),
     title: updated.title,
+    item_type: updated.itemType,
     category_id: updated.categoryId === null ? null : String(updated.categoryId),
     category_name: categoryName,
     subcategory_id: updated.subcategoryId === null ? null : String(updated.subcategoryId),

@@ -611,4 +611,17 @@ describe('shorten / morningDigest', () => {
     expect(filtered).not.toContain('Инбокс');
     expect(filtered).not.toContain('микрошага');
   });
+
+  it('не считает будущие или прошлые события (event) просроченным долгом в дайджесте', async () => {
+    await ensureUser(USER);
+    await createTask(USER, {
+      title: 'День Рождения Мамы',
+      itemType: 'event',
+      dueAt: '2026-11-05T08:00:00.000Z',
+    });
+
+    const digest = await buildMorningDigest(USER, { now: NOW });
+    expect(digest).not.toContain('День Рождения Мамы');
+    expect(digest).not.toContain('Отложенных дел в бэклоге');
+  });
 });

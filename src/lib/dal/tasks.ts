@@ -576,16 +576,77 @@ export interface TaskListOptions {
   offset?: number;
 }
 
+const ACTION_VERB_PREFIX_RE =
+  /^(?:купить|заказать|поздравить|подготов\p{L}*|написать|позвонить|выбрать|приготовить|сделать|забронировать|отправить|принести|забрать|подарить|оплатить|найти|придумать|собрать|упаковать|buy|order|call|send|prepare|book|get|pick\s+up|wish|congratulate|wrap|plan)(?:$|[^\p{L}])/iu;
+
+const FIXED_DATE_EVENT_PATTERNS: readonly RegExp[] = [
+  /(?:^|[^\p{L}])день\s+рожд\p{L}*/iu,
+  /(?:^|[^\p{L}])д\.?\s*р\.?(?:$|[^\p{L}])/iu,
+  /\bbirthday\b/i,
+  /(?:^|[^\p{L}])rođendan\p{L}*/iu,
+  /誕生日/u,
+  /(?:^|[^\p{L}])годовщин\p{L}*/iu,
+  /(?:^|[^\p{L}])юбиле\p{L}*/iu,
+  /(?:^|[^\p{L}])именин\p{L}*/iu,
+  /\banniversary\b/i,
+  /(?:^|[^\p{L}\d])8\s+марта(?:$|[^\p{L}])/iu,
+  /(?:^|[^\p{L}\d])23\s+февраля(?:$|[^\p{L}])/iu,
+  /(?:^|[^\p{L}])день\s+(?:учителя|матери|отца|победы|россии|святого\s+валентина|влюблённых|влюбленных)(?:$|[^\p{L}])/iu,
+  /(?:^|[^\p{L}])новый\s+год(?:$|[^\p{L}])/iu,
+  /(?:^|[^\p{L}])рождеств\p{L}*/iu,
+  /(?:^|[^\p{L}])пасх[аиуе](?:$|[^\p{L}])/iu,
+  /\bnew\s+year(?:'s)?\b/i,
+  /\bchristmas\b/i,
+  /\beaster\b/i,
+  /\bmother'?s\s+day\b/i,
+  /\bfather'?s\s+day\b/i,
+  /\bteacher'?s\s+day\b/i,
+];
+
+/**
+ * Распознаёт фиксированные календарные даты и памятные события (дни рождения,
+ * годовщины, праздники), которые не должны накапливаться как просрочка или
+ * переноситься в задачи следующих дней. Задачи с глаголом действия
+ * («Купить подарок на день рождения», «Поздравить деда») остаются `'task'`.
+ */
+export function isFixedDateEventTitle(title: string): boolean {
+  const trimmed = title.trim();
+  if (!trimmed) return false;
+  if (ACTION_VERB_PREFIX_RE.test(trimmed)) return false;
+  return FIXED_DATE_EVENT_PATTERNS.some((re) => re.test(trimmed));
+}
+
+/** Определяет `itemType` с приоритетом явного значения и автоопределением дат-событий. */
+export function inferTaskItemType(
+  title: string,
+  explicit?: TaskItemType | null,
+): TaskItemType {
+  if (explicit === 'event' || explicit === 'task') return explicit;
+  return isFixedDateEventTitle(title) ? 'event' : 'task';
+}
+
 /**
  * Авто-ротация / авто-завершение прошедших событий (`item_type = 'event'`):
- *  - если день события прошёл (due_at < nowIso), и статус всё ещё 'todo':
- *    - при наличии правила повтора: сдвигает due_at / remind_at на следующее вхождение (nextOccurrence)
- *    - при разовом событии (без повтора): мягко завершает (status = 'done') без вины за просрочку.
+ *  - сравнивает календарный день `due_at` с текущим календарным днём в таймзоне
+ *    пользователя (`dateKey(dueDate, tz) < dateKey(referenceDate, tz)`), чтобы
+ *    событие не исчезало в тот же день сразу после наступления часа начала;
+ *  - при наличии правила повтора: сдвигает `due_at` / `remind_at` на следующее
+ *    вхождение относительно `referenceDate`, сохраняя исходный сдвиг напоминания;
+ *  - при разовом событии (без повтора): мягко завершает (`status = 'done'`) без вины.
  */
 export async function autoAdvancePastEvents(
   userId: number,
   referenceDate: Date = new Date(),
+  timeZone?: string,
 ): Promise<{ advanced: number; completed: number }> {
+  let effectiveTz = typeof timeZone === 'string' && timeZone.trim() ? timeZone.trim() : '';
+  if (!effectiveTz) {
+    const userRow = await db.get<{ timezone: string | null }>(sql`
+      SELECT timezone FROM users WHERE id = ${userId} LIMIT 1
+    `);
+    effectiveTz = userRow?.timezone?.trim() || 'UTC';
+  }
+  const todayKey = dateKey(referenceDate, effectiveTz);
   const now = toIso(referenceDate);
   const pastEvents = await db.all<TaskDbRow>(sql`
     SELECT * FROM tasks
@@ -594,7 +655,6 @@ export async function autoAdvancePastEvents(
       AND status = 'todo'
       AND deleted_at IS NULL
       AND due_at IS NOT NULL
-      AND due_at < ${now}
   `);
 
   let advanced = 0;
@@ -602,18 +662,21 @@ export async function autoAdvancePastEvents(
 
   for (const row of pastEvents) {
     const task = mapTask(row);
+    const dueDate = fromIso(task.dueAt);
+    if (!dueDate) continue;
+    if (dateKey(dueDate, effectiveTz) >= todayKey) continue;
+
     const rule = task.recurrence;
     if (rule) {
-      let base = fromIso(task.dueAt) ?? referenceDate;
-      let next = nextOccurrence(rule, base);
-      while (next && next.getTime() < referenceDate.getTime()) {
-        const nextCycle = nextOccurrence(rule, next);
-        if (!nextCycle || nextCycle.getTime() <= next.getTime()) break;
-        next = nextCycle;
-      }
+      const next = nextOccurrence(rule, dueDate, referenceDate);
       if (next) {
+        const remindDate = fromIso(task.remindAt);
+        const rawOffset =
+          remindDate !== null ? dueDate.getTime() - remindDate.getTime() : 60 * 60_000;
+        const offsetMs =
+          rawOffset >= 0 && rawOffset <= 7 * 86_400_000 ? rawOffset : 60 * 60_000;
         const nextIso = toIso(next);
-        const nextRemindIso = toIso(new Date(next.getTime() - 60 * 60_000));
+        const nextRemindIso = toIso(new Date(next.getTime() - offsetMs));
         await db.run(sql`
           UPDATE tasks SET
             due_at = ${nextIso},

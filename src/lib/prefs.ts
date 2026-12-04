@@ -987,10 +987,15 @@ export function normalizeTopicsPrefs(raw: unknown): TopicsPrefs | undefined {
         typeof entry.createdAt === 'string' && entry.createdAt.trim()
           ? entry.createdAt.trim()
           : undefined;
+      const welcomedAt =
+        typeof entry.welcomedAt === 'string' && entry.welcomedAt.trim()
+          ? entry.welcomedAt.trim()
+          : undefined;
       bindings[role] = {
         threadId,
         name,
         ...(createdAt ? { createdAt } : {}),
+        ...(welcomedAt ? { welcomedAt } : {}),
       };
     }
     if (Object.keys(bindings).length > 0) {

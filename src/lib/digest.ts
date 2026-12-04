@@ -311,7 +311,11 @@ export async function buildMorningDigest(userId: number, opts: DigestOptions = {
         })
         .filter((entry) => entry.bucket <= 1 || entry.task.dueAt !== null)
         .filter((entry) => {
-          // Только «сегодня и раньше, либо без срока» — будущее в фокус не берём.
+          // Только «сегодня и раньше, либо без срока» — будущее в фокус не берём;
+          // события ('event') показываем строго в день их наступления.
+          if (entry.task.itemType === 'event') {
+            return entry.task.dueAt !== null && dateKey(new Date(entry.task.dueAt), timeZone) === today;
+          }
           if (entry.task.dueAt === null) return true;
           return dateKey(new Date(entry.task.dueAt), timeZone) <= today;
         })
@@ -339,7 +343,11 @@ export async function buildMorningDigest(userId: number, opts: DigestOptions = {
     }
 
     const overdueCount = tasks.filter(
-      (task) => task.parentId === null && task.dueAt !== null && dateKey(new Date(task.dueAt), timeZone) < today,
+      (task) =>
+        task.parentId === null &&
+        task.itemType !== 'event' &&
+        task.dueAt !== null &&
+        dateKey(new Date(task.dueAt), timeZone) < today,
     ).length;
 
     if (overdueCount > 0) {
