@@ -192,8 +192,20 @@ function classifyAgentStep(step: AgentStepLike | undefined): StepClassification 
   if (name === 'draft_skill') {
     return isPositiveInt(data?.skill_id) ? { kind: 'draft', skillId: data.skill_id } : null;
   }
-  if (name === 'add_task' || name === 'update_task' || name === 'complete_task') {
-    return isPositiveInt(data?.task_id) ? { kind: 'deepLink', startParam: `task_${data.task_id}` } : null;
+  if (name === 'add_tasks_batch' || name === 'delete_task') {
+    return { kind: 'deepLink', startParam: 'tasks' };
+  }
+  if (
+    name === 'add_task' ||
+    name === 'update_task' ||
+    name === 'complete_task' ||
+    name === 'set_reminder' ||
+    name === 'auto_detect_tasks'
+  ) {
+    return {
+      kind: 'deepLink',
+      startParam: isPositiveInt(data?.task_id) ? `task_${data.task_id}` : 'tasks',
+    };
   }
   if (name === 'add_note' || name === 'edit_note' || name === 'move_note') {
     return isPositiveInt(data?.note_id) ? { kind: 'deepLink', startParam: `note_${data.note_id}` } : null;

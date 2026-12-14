@@ -583,13 +583,46 @@ describe('живая индикация хода агента', () => {
     expect(callsOf('deleteMessage')).toHaveLength(1);
   });
 
-  it('счётчик дедлайн-ходов тоже считается медленной историей', async () => {
-    // Ход, упёршийся в бюджет 26 с, — медленный по определению, даже если
-    // крошка прошлого хода уже стёрта или коротка.
+  it('счётчик дедлайн-ходов при быстром прошлом ходе индикатор заранее не открывает', async () => {
+    // Вечный счётчик `deadlineTurns` не должен сам по себе зажигать индикатор
+    // на шаге 0, если прошлый ход (`turn_trace`) был быстрым (< 8 с) и без дедлайна.
     await kvSetJson(`turn_stats:v1:${USER}`, {
-      turns: 4,
-      deadlineTurns: 1,
+      turns: 10,
+      deadlineTurns: 5,
       updatedAt: '2026-11-22T09:59:12.000Z',
+    });
+    await kvSetJson(`turn_trace:v1:${USER}`, {
+      startedAt: '2026-11-22T09:59:10.000Z',
+      updatedAt: '2026-11-22T09:59:12.000Z',
+      stage: 'send',
+      modelCalls: 1,
+      models: ['gemini-4-hydrogen'],
+      tools: [],
+      deadlineAt: null,
+      deadlineCause: null,
+      indicator: 'none',
+      stopReason: 'final',
+    });
+    scriptTurn([{ afterMs: 300, stage: 'model' }], FINAL_RUN);
+
+    await smartIngest({ userId: USER, chatId: CHAT, text: 'посчитай бюджет', forwarded: false });
+
+    expect(ephemeralSends()).toHaveLength(0);
+    expect(callsOf('deleteMessage')).toHaveLength(0);
+  });
+
+  it('свежий дедлайн в turn_trace открывает строку заранее, а протухший — нет', async () => {
+    await kvSetJson(`turn_trace:v1:${USER}`, {
+      startedAt: '2026-11-22T09:58:59.000Z',
+      updatedAt: '2026-11-22T09:59:02.000Z',
+      stage: 'send',
+      modelCalls: 1,
+      models: ['gemini-4-hydrogen'],
+      tools: [],
+      deadlineAt: '2026-11-22T09:59:02.000Z',
+      deadlineCause: 'budget',
+      indicator: 'shown',
+      stopReason: 'step_limit',
     });
     scriptTurn([{ afterMs: 300, stage: 'model' }], FINAL_RUN);
 
@@ -597,6 +630,25 @@ describe('живая индикация хода агента', () => {
 
     expect(ephemeralSends()).toHaveLength(1);
     expect(callsOf('deleteMessage')).toHaveLength(1);
+
+    resetApi();
+    await kvSetJson(`turn_trace:v1:${USER}`, {
+      startedAt: '2026-11-22T08:00:00.000Z',
+      updatedAt: '2026-11-22T08:00:02.000Z',
+      stage: 'send',
+      modelCalls: 1,
+      models: ['gemini-4-hydrogen'],
+      tools: [],
+      deadlineAt: '2026-11-22T08:00:02.000Z',
+      deadlineCause: 'budget',
+      indicator: 'shown',
+      stopReason: 'step_limit',
+    });
+    scriptTurn([{ afterMs: 300, stage: 'model' }], FINAL_RUN);
+
+    await smartIngest({ userId: USER, chatId: CHAT, text: 'посчитай бюджет', forwarded: false });
+
+    expect(ephemeralSends()).toHaveLength(0);
   });
 
   it('быстрый прошлый ход строку заранее не открывает', async () => {

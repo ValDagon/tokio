@@ -139,6 +139,7 @@ describe('add_medication', () => {
     expect(outcome.content).toContain('💊 Добавил лекарство: «Витамин D3» 2000 ME');
     expect(outcome.content).toContain('приём: 09:00, 21:00 (daily)');
     expect(outcome.content).toContain('запас: 30 шт.');
+    expect(outcome.content).toContain(`[#${data.medication_id}]`);
     expect(outcome.content).not.toContain('порог пополнения');
 
     const stored = await listMedications(USER_A);

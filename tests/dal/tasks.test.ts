@@ -106,7 +106,7 @@ describe('tasks: системные категории', () => {
     const categories = await listCategories(USER);
     expect(categories).toHaveLength(SYSTEM_CATEGORIES.length);
     expect(categories.map((c) => c.name)).toEqual([...SYSTEM_CATEGORIES]);
-    expect(categories.map((c) => c.position)).toEqual([0, 1, 2, 3, 4, 5]);
+    expect(categories.map((c) => c.position)).toEqual([0, 1, 2, 3, 4, 5, 6]);
     expect(categories.every((c) => c.userId === USER)).toBe(true);
     expect(categories.every((c) => typeof c.createdAt === 'string')).toBe(true);
 
@@ -154,8 +154,26 @@ describe('tasks: системные категории', () => {
     expect(startup?.position).toBe(99);
     // остальные позиции остались прежними
     expect(categories.filter((c) => c.name !== 'Стартап').map((c) => c.position)).toEqual([
-      1, 2, 3, 4, 5,
+      1, 2, 3, 4, 5, 6,
     ]);
+  });
+
+  it('добавляет «Финансы» существующему пользователю со старыми 6 категориями без затирания позиций', async () => {
+    const legacyNames = ['Стартап', 'Фриланс', 'Поиск работы', 'Хобби', 'Быт', 'Другое'];
+    for (const [index, name] of legacyNames.entries()) {
+      await db.run(sql`
+        INSERT INTO task_categories (user_id, name, position, created_at)
+        VALUES (${USER}, ${name}, ${index + 10}, '2026-01-01T00:00:00Z')
+      `);
+    }
+
+    await ensureSystemCategories(USER);
+
+    const categories = await listCategories(USER);
+    expect(categories.map((c) => c.name)).toContain('Финансы');
+    expect(categories).toHaveLength(SYSTEM_CATEGORIES.length);
+    const startup = categories.find((c) => c.name === 'Стартап');
+    expect(startup?.position).toBe(10);
   });
 
   it('вызывается для двух юзеров независимо', async () => {

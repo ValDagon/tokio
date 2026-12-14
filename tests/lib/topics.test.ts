@@ -43,6 +43,7 @@ import {
 import { deliverCustomRoutines, runReminderClock } from '../../src/lib/jobs';
 import { beginReplyTurn, endReplyTurn } from '../../src/lib/reply_turn';
 import {
+  GENERAL_TOOL_SURFACE,
   TOPIC_PRESETS,
   TOPIC_ROLES,
   createTopicThreadStore,
@@ -54,12 +55,16 @@ import {
 } from '../../src/lib/topics';
 import {
   LOAD_TOOL_DOMAIN_NAME,
+  THREAD_STALE_AFTER_MS,
   buildTopicToolSurface,
+  extractLoadedDomainsFromThread,
   humanizeToolName,
   runAgent,
   type AgentChatFn,
   type AgentChatRequest,
 } from '../../src/lib/agent/engine';
+import { listTools } from '../../src/lib/agent/registry';
+import { observationMeta, toolCallsMeta } from '../../src/lib/agent/sanitize';
 import { agentTools, registerAllTools } from '../../src/lib/agent/tools/index';
 import { findRawToolNameLeaks } from '../../evals/graders';
 import { progressText } from '../../src/handlers/progress';
@@ -184,6 +189,7 @@ describe('Stage 2: thread, confirmation & talk-mode isolation', () => {
     const confirmStep = await runAgent({
       userId: USER,
       threadId: 111,
+      tools: listTools(),
       text: 'Удали обязательство Loan A',
       now: NOW,
       clock: () => NOW_MS,
@@ -264,6 +270,7 @@ describe('Stage 2: thread, confirmation & talk-mode isolation', () => {
     await runAgent({
       userId: USER,
       threadId: 101,
+      tools: listTools(),
       text: 'Удали Loan B',
       now: NOW,
       clock: () => NOW_MS,
@@ -272,6 +279,7 @@ describe('Stage 2: thread, confirmation & talk-mode isolation', () => {
     await runAgent({
       userId: USER,
       threadId: 202,
+      tools: listTools(),
       text: 'Удали Loan B',
       now: NOW,
       clock: () => NOW_MS,
@@ -635,14 +643,13 @@ describe('Stage 2: proactive push routing & General fallback', () => {
 });
 
 describe('Stage 3: Dynamic Tool Surface & load_tool_domain', () => {
-  it('canonical narrowed profiles preserve agentTools order while General keeps all 75 tools without load_tool_domain', async () => {
+  it('canonical narrowed profiles & General Daily Core preserve agentTools order while options.tools and background bypass narrowing', async () => {
     const orderMap = new Map(agentTools.map((tool, index) => [tool.name, index]));
-    for (const role of TOPIC_ROLES) {
-      const profile = resolveTopicProfile(role);
-      const allowed =
-        profile.toolAccess === 'read-only'
-          ? agentTools.filter((tool) => tool.effect.kind === 'read')
-          : agentTools;
+    for (const profile of [...TOPIC_ROLES.map((r) => resolveTopicProfile(r)), GENERAL_TOOL_SURFACE]) {
+      const isReadOnly = 'toolAccess' in profile && profile.toolAccess === 'read-only';
+      const allowed = isReadOnly
+        ? agentTools.filter((tool) => tool.effect.kind === 'read')
+        : agentTools;
       const surface = buildTopicToolSurface(allowed, profile);
       expect(surface.initialTools.length).toBeGreaterThan(0);
       expect(surface.initialTools.length).toBeLessThan(agentTools.length);
@@ -653,12 +660,25 @@ describe('Stage 3: Dynamic Tool Surface & load_tool_domain', () => {
         const currIdx = orderMap.get(surface.initialTools[i]!.name)!;
         expect(currIdx).toBeGreaterThan(prevIdx);
       }
-      if (profile.toolAccess === 'read-only') {
+      if (isReadOnly) {
         expect(surface.initialTools.every((tool) => tool.effect.kind === 'read')).toBe(true);
       }
     }
 
-    // General / unbound topic sends all 75 tools and does NOT inject load_tool_domain
+    // General / unbound topic sends 28 Daily Core tools + load_tool_domain at tail
+    const generalSurface = buildTopicToolSurface(agentTools, GENERAL_TOOL_SURFACE);
+    expect(generalSurface.initialTools).toHaveLength(28);
+    expect(generalSurface.hiddenDomains).toEqual([
+      'diary',
+      'triage',
+      'finance',
+      'medications',
+      'runway',
+      'trash',
+      'reasoning',
+      'config',
+    ]);
+
     const generalRequests: AgentChatRequest[] = [];
     await runAgent({
       userId: USER,
@@ -672,8 +692,9 @@ describe('Stage 3: Dynamic Tool Surface & load_tool_domain', () => {
       },
     });
     const generalNames = (generalRequests[0]?.tools ?? []).map((t) => t.name);
-    expect(generalNames).toHaveLength(agentTools.length);
-    expect(generalNames).not.toContain(LOAD_TOOL_DOMAIN_NAME);
+    expect(generalNames).toHaveLength(29);
+    expect(generalNames.slice(0, 28)).toEqual(generalSurface.initialTools.map((t) => t.name));
+    expect(generalNames[28]).toBe(LOAD_TOOL_DOMAIN_NAME);
 
     // Explicit options.tools is respected without narrowing or injecting load_tool_domain
     const customRequests: AgentChatRequest[] = [];
@@ -690,6 +711,25 @@ describe('Stage 3: Dynamic Tool Surface & load_tool_domain', () => {
       },
     });
     expect((customRequests[0]?.tools ?? []).map((t) => t.name)).toEqual([agentTools[0]!.name]);
+
+    // background: true without options.tools skips narrowing and does NOT inject load_tool_domain
+    const bgRequests: AgentChatRequest[] = [];
+    await runAgent({
+      userId: USER,
+      background: true,
+      text: 'Фоновая сводка',
+      now: NOW,
+      store: null,
+      chatFn: async (req) => {
+        bgRequests.push(req);
+        return { content: 'Готово.', toolCalls: [], finishReason: 'stop' };
+      },
+    });
+    const bgNames = (bgRequests[0]?.tools ?? []).map((t) => t.name);
+    expect(bgNames).not.toContain(LOAD_TOOL_DOMAIN_NAME);
+    expect(bgNames).toContain('get_fin_balances');
+    expect(bgNames).toContain('get_settings');
+    expect(bgNames).not.toContain('delete_account');
   });
 
   it('focus topic loads finance domain strictly at tail (prefix cache intact), executes add_expense, and handles repeat loads idempotently', async () => {
@@ -879,6 +919,290 @@ describe('Stage 3: Dynamic Tool Surface & load_tool_domain', () => {
     expect(findRawToolNameLeaks(`Сейчас вызову ${LOAD_TOOL_DOMAIN_NAME}`)).toEqual([
       LOAD_TOOL_DOMAIN_NAME,
     ]);
+  });
+
+  it('General lazy-loads hidden finance tools at tail (prefix cache intact), executes add_liability, and stays idempotent', async () => {
+    const requests: AgentChatRequest[] = [];
+    const result = await runAgent({
+      userId: USER,
+      threadId: null,
+      text: 'Добавь обязательство Подписка облака на 50 EUR, платёж 15 числа',
+      now: NOW,
+      store: null,
+      chatFn: async (req) => {
+        requests.push(req);
+        if (requests.length === 1) {
+          return {
+            content: '',
+            toolCalls: [{ id: 'c1', name: LOAD_TOOL_DOMAIN_NAME, args: { domain: 'finance' } }],
+            finishReason: 'tool_calls',
+          };
+        }
+        if (requests.length === 2) {
+          return {
+            content: '',
+            toolCalls: [
+              { id: 'c2', name: LOAD_TOOL_DOMAIN_NAME, args: { domain: 'finance' } },
+              {
+                id: 'c3',
+                name: 'add_liability',
+                args: { name: 'Подписка облака', monthly_payment: 50, payment_day: 15 },
+              },
+            ],
+            finishReason: 'tool_calls',
+          };
+        }
+        return { content: 'Обязательство добавлено.', toolCalls: [], finishReason: 'stop' };
+      },
+    });
+
+    expect(result.stopReason).toBe('final');
+    const req0Tools = requests[0]!.tools ?? [];
+    const req1Tools = requests[1]!.tools ?? [];
+    const req2Tools = requests[2]!.tools ?? [];
+
+    expect(req0Tools.some((t) => t.name === 'add_liability')).toBe(false);
+    expect(req0Tools[req0Tools.length - 1]!.name).toBe(LOAD_TOOL_DOMAIN_NAME);
+    expect(req1Tools.slice(0, req0Tools.length)).toEqual(req0Tools);
+    expect(req1Tools.slice(req0Tools.length).some((t) => t.name === 'add_liability')).toBe(true);
+    expect(req2Tools).toEqual(req1Tools);
+
+    const liabilities = await listLiabilities(USER, 'active');
+    expect(liabilities.some((l) => l.name === 'Подписка облака')).toBe(true);
+  });
+
+  it('General persists loaded domains across turns in active session (< 1h) with byte-identical toolSpecs and resets on 1h expiry or store.clear', async () => {
+    const store = createTopicThreadStore(null);
+
+    const turn1Requests: AgentChatRequest[] = [];
+    const turn1 = await runAgent({
+      userId: USER,
+      threadId: null,
+      text: 'Покажи настройки',
+      now: NOW,
+      clock: () => NOW_MS,
+      store,
+      chatFn: async (req) => {
+        turn1Requests.push(req);
+        if (turn1Requests.length === 1) {
+          return {
+            content: '',
+            toolCalls: [{ id: 'c1', name: LOAD_TOOL_DOMAIN_NAME, args: { domain: 'config' } }],
+            finishReason: 'tool_calls',
+          };
+        }
+        if (turn1Requests.length === 2) {
+          return {
+            content: '',
+            toolCalls: [{ id: 'c2', name: 'get_settings', args: {} }],
+            finishReason: 'tool_calls',
+          };
+        }
+        return { content: 'Вот настройки.', toolCalls: [], finishReason: 'stop' };
+      },
+    });
+    expect(turn1.stopReason).toBe('final');
+    const turn1PostLoadTools = turn1Requests[1]!.tools ?? [];
+    expect(turn1PostLoadTools.some((t) => t.name === 'update_settings')).toBe(true);
+
+    // Turn 2 within 1h idle re-hydrates config automatically at tail with identical specs
+    const turn2Requests: AgentChatRequest[] = [];
+    const turn2 = await runAgent({
+      userId: USER,
+      threadId: null,
+      text: 'Поставь таймзону Europe/Belgrade',
+      now: new Date(NOW_MS + 60_000),
+      clock: () => NOW_MS + 60_000,
+      store,
+      chatFn: async (req) => {
+        turn2Requests.push(req);
+        if (turn2Requests.length === 1) {
+          return {
+            content: '',
+            toolCalls: [
+              { id: 'c3', name: 'update_settings', args: { timezone: 'Europe/Belgrade' } },
+            ],
+            finishReason: 'tool_calls',
+          };
+        }
+        return { content: 'Таймзона обновлена.', toolCalls: [], finishReason: 'stop' };
+      },
+    });
+    expect(turn2.stopReason).toBe('final');
+    expect(turn2Requests[0]!.tools).toEqual(turn1PostLoadTools);
+    expect((await getUser(USER))?.timezone).toBe('Europe/Belgrade');
+
+    // Turn 3 with read-only access re-hydrates ONLY read tools from config
+    const readOnlyRequests: AgentChatRequest[] = [];
+    await runAgent({
+      userId: USER,
+      threadId: null,
+      toolAccess: 'read-only',
+      text: 'Привет',
+      now: new Date(NOW_MS + 120_000),
+      clock: () => NOW_MS + 120_000,
+      store,
+      chatFn: async (req) => {
+        readOnlyRequests.push(req);
+        return { content: 'Привет!', toolCalls: [], finishReason: 'stop' };
+      },
+    });
+    const roNames = (readOnlyRequests[0]!.tools ?? []).map((t) => t.name);
+    expect(roNames).toContain('get_settings');
+    expect(roNames).not.toContain('update_settings');
+    expect(roNames).not.toContain('reset_or_rollback_settings');
+
+    // Turn 4 after >= 1h idle starts clean with 29 Daily Core tools (no config in tail)
+    const expiredRequests: AgentChatRequest[] = [];
+    await runAgent({
+      userId: USER,
+      threadId: null,
+      text: 'Привет снова',
+      now: new Date(NOW_MS + 120_000 + THREAD_STALE_AFTER_MS + 1000),
+      clock: () => NOW_MS + 120_000 + THREAD_STALE_AFTER_MS + 1000,
+      store,
+      chatFn: async (req) => {
+        expiredRequests.push(req);
+        return { content: 'Привет!', toolCalls: [], finishReason: 'stop' };
+      },
+    });
+    const expiredNames = (expiredRequests[0]!.tools ?? []).map((t) => t.name);
+    expect(expiredNames).toHaveLength(29);
+    expect(expiredNames).not.toContain('get_settings');
+
+    // Reload config, then verify store.clear (/new) also drops loaded domains
+    await runAgent({
+      userId: USER,
+      threadId: null,
+      text: 'Настройки',
+      now: new Date(NOW_MS + 120_000 + THREAD_STALE_AFTER_MS + 2000),
+      clock: () => NOW_MS + 120_000 + THREAD_STALE_AFTER_MS + 2000,
+      store,
+      chatFn: async (req) => {
+        if (!(req.tools ?? []).some((t) => t.name === 'get_settings')) {
+          return {
+            content: '',
+            toolCalls: [{ id: 'c4', name: LOAD_TOOL_DOMAIN_NAME, args: { domain: 'config' } }],
+            finishReason: 'tool_calls',
+          };
+        }
+        return { content: 'Ок.', toolCalls: [], finishReason: 'stop' };
+      },
+    });
+    await store.clear(USER);
+    const clearedRequests: AgentChatRequest[] = [];
+    await runAgent({
+      userId: USER,
+      threadId: null,
+      text: 'После /new',
+      now: new Date(NOW_MS + 120_000 + THREAD_STALE_AFTER_MS + 3000),
+      clock: () => NOW_MS + 120_000 + THREAD_STALE_AFTER_MS + 3000,
+      store,
+      chatFn: async (req) => {
+        clearedRequests.push(req);
+        return { content: 'Чисто.', toolCalls: [], finishReason: 'stop' };
+      },
+    });
+    expect(clearedRequests[0]!.tools ?? []).toHaveLength(29);
+    expect((clearedRequests[0]!.tools ?? []).some((t) => t.name === 'get_settings')).toBe(false);
+  });
+
+  it('extractLoadedDomainsFromThread ignores failed, unconfirmed, and invalid domains while preserving chronological order', () => {
+    const domains = extractLoadedDomainsFromThread([
+      { role: 'user', content: 'Настрой и проверь лекарства' },
+      {
+        role: 'assistant',
+        content: '',
+        meta: toolCallsMeta([
+          { id: 'c1', name: LOAD_TOOL_DOMAIN_NAME, args: { domain: 'unknown_domain' } },
+          { id: 'c2', name: LOAD_TOOL_DOMAIN_NAME, args: { domain: 'config' } },
+          { id: 'c3', name: LOAD_TOOL_DOMAIN_NAME, args: { domain: 'trash' } },
+          { id: 'c4', name: LOAD_TOOL_DOMAIN_NAME, args: { domain: 'medications' } },
+        ]),
+      },
+      {
+        role: 'user',
+        content: 'bad',
+        meta: observationMeta({ id: 'c1', name: LOAD_TOOL_DOMAIN_NAME, ok: true }),
+      },
+      {
+        role: 'user',
+        content: 'failed',
+        meta: observationMeta({ id: 'c2', name: LOAD_TOOL_DOMAIN_NAME, ok: false }),
+      },
+      {
+        role: 'user',
+        content: 'ok',
+        meta: observationMeta({ id: 'c3', name: LOAD_TOOL_DOMAIN_NAME, ok: true }),
+      },
+      // c4 has no observation -> fail-closed ignore
+      { role: 'user', content: 'А теперь аптечка и снова корзина' },
+      {
+        role: 'assistant',
+        content: '',
+        meta: toolCallsMeta([
+          { id: 'c5', name: LOAD_TOOL_DOMAIN_NAME, args: { domain: 'medications' } },
+          { id: 'c6', name: LOAD_TOOL_DOMAIN_NAME, args: { domain: 'trash' } },
+        ]),
+      },
+      {
+        role: 'user',
+        content: 'ok',
+        meta: observationMeta({ id: 'c5', name: LOAD_TOOL_DOMAIN_NAME, ok: true }),
+      },
+      {
+        role: 'user',
+        content: 'ok',
+        meta: observationMeta({ id: 'c6', name: LOAD_TOOL_DOMAIN_NAME, ok: true }),
+      },
+    ]);
+    expect(domains).toEqual(['trash', 'medications']);
+  });
+
+  it('pending confirmation in General for a dynamically loaded destroy tool executes on "да"', async () => {
+    const acc = await createAccount(USER, {
+      name: 'TempGeneral',
+      currency: 'EUR',
+      initialBalanceCents: 0,
+    });
+    const store = createTopicThreadStore(null);
+
+    const turn1 = await runAgent({
+      userId: USER,
+      threadId: null,
+      text: 'Удали счёт TempGeneral',
+      now: NOW,
+      clock: () => NOW_MS,
+      store,
+      chatFn: async (req) => {
+        if (!(req.tools ?? []).some((t) => t.name === 'delete_account')) {
+          return {
+            content: '',
+            toolCalls: [{ id: 'c1', name: LOAD_TOOL_DOMAIN_NAME, args: { domain: 'finance' } }],
+            finishReason: 'tool_calls',
+          };
+        }
+        return {
+          content: '',
+          toolCalls: [{ id: 'c2', name: 'delete_account', args: { account_id: acc.id } }],
+          finishReason: 'tool_calls',
+        };
+      },
+    });
+    expect(turn1.stopReason).toBe('confirm');
+    expect(await listAccounts(USER)).toHaveLength(1);
+
+    const turn2 = await runAgent({
+      userId: USER,
+      threadId: null,
+      text: 'да',
+      now: NOW,
+      clock: () => NOW_MS + 1000,
+      store,
+      chatFn: async () => ({ content: 'Счёт удалён.', toolCalls: [], finishReason: 'stop' }),
+    });
+    expect(turn2.steps.some((s) => s.action?.name === 'delete_account' && s.ok)).toBe(true);
+    expect(await listAccounts(USER)).toHaveLength(0);
   });
 });
 

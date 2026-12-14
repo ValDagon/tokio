@@ -14,6 +14,8 @@ import { TABLES } from '../../src/db/tables';
 import { createTableStatements } from '../../src/db/ddl';
 import { resetConfigCache, setConfigOverrides } from '../../src/lib/config';
 import { createNote } from '../../src/lib/dal/notes';
+import { getHistory } from '../../src/lib/dal/inbox';
+import * as geminiModule from '../../src/lib/gemini';
 import { createLiability, getLiability } from '../../src/lib/dal/finances';
 import { kvGet, liabilityReviewKey } from '../../src/lib/dal/misc';
 import { ensureUser, getUser, updateUser } from '../../src/lib/dal/users';
@@ -443,6 +445,27 @@ describe('routeMessage: /triage', () => {
     expect(seenPrompts).toHaveLength(1);
     expect(seenPrompts[0]).toContain('read_skill("inbox-triage")');
     expect(editedTexts()[0]).toContain('<b>Разобрана 1 заметка</b>');
+  });
+
+  it('/triage без шва не пишет внутренний промпт в журнал messages как реплику пользователя', async () => {
+    await createNote(USER, 'Купить батарейки', { column: 'raw' });
+    vi.spyOn(geminiModule, 'chat').mockResolvedValueOnce({
+      content: 'Разобрано: 1 заметка.',
+      toolCalls: [],
+      model: 'gemini-4-hydrogen',
+      finishReason: 'stop',
+      usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+      modelsTried: ['gemini-4-hydrogen'],
+      costMicros: 0,
+      byok: false,
+      record: null,
+      raw: {},
+    });
+
+    await routeMessage(msg('/triage'));
+
+    expect(editedTexts()[0]).toContain('Разобрано: 1 заметка.');
+    expect(await getHistory(USER, 10)).toEqual([]);
   });
 
   it('с пустым инбоксом — «всё разобрано»', async () => {

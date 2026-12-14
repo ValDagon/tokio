@@ -304,7 +304,8 @@
     "deadline_trash_hint": "Deleted items stay in Trash for 30 days and can be restored.",
     "deadline_irreversible_hint": "Irreversible actions cannot be undone — please check the result.",
     "deadline_gathered_header": "What I managed to gather:",
-    "deadline_tail": "The rest — in the next message."
+    "deadline_tail": "Everything listed above is already saved. If you need a summary, write in your next message.",
+    "deadline_read_tail": "If you need an analysis or want to continue, write in your next message."
   },
   "diary": {
     "emptyToday": "📔 Today's diary is still empty. Write or dictate \"Diary, ...\" and I will save a clean entry.",

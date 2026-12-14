@@ -31,6 +31,7 @@ import { createTableStatements } from '../../src/db/ddl';
 import { TABLES } from '../../src/db/tables';
 import { resetConfigCache, setConfigOverrides } from '../../src/lib/config';
 import { ensureAccounts, listAccounts, listTransactions } from '../../src/lib/dal/finances';
+import { getHistory } from '../../src/lib/dal/inbox';
 import { listNotes } from '../../src/lib/dal/notes';
 import { ensureUser } from '../../src/lib/dal/users';
 import type { VisionBalance, VisionResult } from '../../src/lib/vision';
@@ -235,6 +236,12 @@ describe('неподдерживаемый документ не теряетс�
 
     expect(sentTexts().join('\n')).toContain('Документ сохранён в инбокс');
     expect(await listTransactions(USER)).toHaveLength(0);
+
+    const history = await getHistory(USER, 10);
+    expect(history.map((m) => [m.role, m.content])).toEqual([
+      ['assistant', expect.stringContaining('Документ сохранён в инбокс')],
+      ['user', expect.stringContaining('statement.pdf')],
+    ]);
   });
 });
 

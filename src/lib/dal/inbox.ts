@@ -83,6 +83,34 @@ export async function appendMessage(
   return mapMessage(row);
 }
 
+/**
+ * Безопасно записывает пару реплик хода (user + assistant) в журнал `messages`.
+ * Сбой записи логируется и не прерывает основной ход ответа.
+ */
+export async function recordTurnJournal(params: {
+  userId: number;
+  userText?: string | null;
+  replyText?: string | null;
+  userMeta?: Record<string, unknown>;
+  replyMeta?: Record<string, unknown>;
+}): Promise<void> {
+  try {
+    const userText = typeof params.userText === 'string' ? params.userText.trim() : '';
+    const replyText = typeof params.replyText === 'string' ? params.replyText.trim() : '';
+    if (userText) {
+      await appendMessage(params.userId, 'user', userText, params.userMeta);
+    }
+    if (replyText) {
+      await appendMessage(params.userId, 'assistant', replyText, params.replyMeta);
+    }
+  } catch (error) {
+    console.warn(
+      'inbox: failed to append messages journal:',
+      error instanceof Error ? error.message : String(error),
+    );
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Чтение
 // ---------------------------------------------------------------------------

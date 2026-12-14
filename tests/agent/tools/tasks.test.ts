@@ -183,7 +183,7 @@ describe('set_reminder', () => {
     expect(data.recurrence).toBeNull();
 
     expect(outcome.content).toBe(
-      '⏰ Напоминание установлено! Я пришлю уведомление в Telegram <tg-time unix="1773648000" format="dt">16.03.2026 в 09:00</tg-time> по задаче: «Позвонить маме».',
+      `⏰ Напоминание установлено! Я пришлю уведомление в Telegram <tg-time unix="1773648000" format="dt">16.03.2026 в 09:00</tg-time> по задаче: «Позвонить маме». [#${data.task_id}]`,
     );
   });
 
@@ -290,7 +290,9 @@ describe('add_task', () => {
     expect(data.remind_at).toBeNull();
     expect(data.steps_created).toBe(0);
 
-    expect(outcome.content).toBe('Записал задачу: «Купить молоко» (категория: без категории)');
+    expect(outcome.content).toBe(
+      `Записал задачу: «Купить молоко» (категория: без категории) [#${data.task_id}]`,
+    );
   });
 
   it('известная категория печатается и сохраняется', async () => {
@@ -381,7 +383,7 @@ describe('add_task', () => {
     expect(data.notes).toBe('для YouTube');
     expect(data.recurrence).toEqual({ freq: 'weekly', interval: 2 });
     expect(outcome.content).toBe(
-      'Записал задачу: «Смонтировать ролик» (категория: Хобби), повтор: каждые 2 нед., напомню 16.03.2026 в 09:00 с 2 шагами',
+      `Записал задачу: «Смонтировать ролик» (категория: Хобби), повтор: каждые 2 нед., напомню 16.03.2026 в 09:00 с 2 шагами [#${data.task_id}]`,
     );
   });
 
@@ -443,8 +445,8 @@ describe('add_tasks_batch', () => {
     expect(outcome.content).toBe(
       [
         'Успешно зафиксировал 2 задач в списке дел:',
-        '• «Купить молоко» [Быт] [🔁 ежедневно] — 2 литра',
-        '• «Позвонить маме» [без категории]',
+        `• «Купить молоко» [Быт] [🔁 ежедневно] — 2 литра [#${data.created[0]}]`,
+        `• «Позвонить маме» [без категории] [#${data.created[1]}]`,
       ].join('\n'),
     );
 
@@ -474,13 +476,13 @@ describe('add_tasks_batch', () => {
     expect(stored.categoryId).toBe(await categoryId('Хобби'));
   });
 
-  it('due_at внутри элемента задаёт remind и due', async () => {
+  it('due_at внутри элемента задаёт только срок (remindAt = null)', async () => {
     await run('add_tasks_batch', {
       tasks: [{ title: 'Оплатить свет', due_at: '2026-03-20 10:00' }],
     });
     const [stored] = await listTasks(USER_A, { status: 'todo' });
-    expect(stored.remindAt).toBe('2026-03-20T09:00:00.000Z');
-    expect(stored.dueAt).toBe(stored.remindAt);
+    expect(stored.dueAt).toBe('2026-03-20T09:00:00.000Z');
+    expect(stored.remindAt).toBeNull();
   });
 
   it('кривая дата внутри элемента — ok:false', async () => {
@@ -491,6 +493,46 @@ describe('add_tasks_batch', () => {
     expect(outcome.content).toBe(
       'remind_at должен быть датой ISO-8601 (например «2026-03-16T09:00:00+01:00» или «2026-03-16 09:00»).',
     );
+  });
+
+  it('add_tasks_batch хранит due_at и remind_at раздельно и включает [#id] для каждой задачи', async () => {
+    const outcome = await run('add_tasks_batch', {
+      tasks: [
+        {
+          title: 'Оплата кредита',
+          due_at: '2026-03-20 18:00',
+          remind_at: '2026-03-20 09:00',
+        },
+        {
+          title: 'Только срок',
+          due_at: '2026-03-21 10:00',
+        },
+      ],
+    });
+    expect(outcome.ok).toBe(true);
+    const data = outcome.data as BatchData;
+    expect(data.created).toHaveLength(2);
+    for (const id of data.created) {
+      expect(outcome.content).toContain(`[#${id}]`);
+    }
+
+    const stored = await listTasks(USER_A, { status: 'todo' });
+    const both = stored.find((t) => t.title === 'Оплата кредита');
+    const dueOnly = stored.find((t) => t.title === 'Только срок');
+    expect(both?.dueAt).toBe('2026-03-20T17:00:00.000Z');
+    expect(both?.remindAt).toBe('2026-03-20T08:00:00.000Z');
+    expect(dueOnly?.dueAt).toBe('2026-03-21T09:00:00.000Z');
+    expect(dueOnly?.remindAt).toBeNull();
+  });
+
+  it('add_task и set_reminder включают [#id] в текстовый content', async () => {
+    const taskRes = await run('add_task', { title: 'Купить фильтр' });
+    expect(taskRes.ok).toBe(true);
+    expect(taskRes.content).toContain(`[#${(taskRes.data as AddTaskData).task_id}]`);
+
+    const remRes = await run('set_reminder', { title: 'Выпить воду' });
+    expect(remRes.ok).toBe(true);
+    expect(remRes.content).toContain(`[#${(remRes.data as ReminderData).task_id}]`);
   });
 });
 
@@ -1041,6 +1083,29 @@ describe('подкатегории задач (subcategory_name, алиасы, �
     const data = outcome.data as AddTaskData & { subcategory_id: number | null };
     expect(data.category_id).toBeNull();
     expect(data.subcategory_id).toBeNull();
+  });
+
+  it('add_task и add_tasks_batch поддерживают категорию «Финансы» и алиасы Finance/Деньги', async () => {
+    const direct = await run('add_task', {
+      title: 'Проверить счета',
+      category_name: 'Финансы',
+    });
+    expect(direct.ok).toBe(true);
+    const directData = direct.data as AddTaskData;
+    expect(directData.category_id).toBe(await categoryId('Финансы'));
+    expect(directData.category_name).toBe('Финансы');
+
+    const batch = await run('add_tasks_batch', {
+      tasks: [
+        { title: 'Сверка бюджета', category_name: 'Finance' },
+        { title: 'Оплатить подписку', category_name: 'Деньги' },
+      ],
+    });
+    expect(batch.ok).toBe(true);
+    expect(batch.content).toContain('[Финансы]');
+    const financeId = await categoryId('Финансы');
+    const created = await listTasks(USER_A, { status: 'todo' });
+    expect(created.filter((t) => t.categoryId === financeId)).toHaveLength(3);
   });
 
   it('set_reminder и add_tasks_batch поддерживают subcategory_name и алиасы', async () => {

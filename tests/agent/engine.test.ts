@@ -18,11 +18,12 @@
  * импортируется движком, но вызовов к нему в тестах нет — `chatFn` подменён.
  */
 
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { getSqlite, resetDb, sqliteDDL } from '../mocks/sdk';
 import { TABLES } from '../../src/db/tables';
 import { createTableStatements } from '../../src/db/ddl';
 import { createAccount, createLiability, listAccounts } from '../../src/lib/dal/finances';
+import { getHistory } from '../../src/lib/dal/inbox';
 import { createMedication, takeMedication } from '../../src/lib/dal/medications';
 import { createNote, listNotes } from '../../src/lib/dal/notes';
 import { createTask, listTasks } from '../../src/lib/dal/tasks';
@@ -55,7 +56,8 @@ import {
 } from '../../src/lib/agent/engine';
 import type { AgentProfile } from '../../src/lib/agent/prompts';
 import type { ProviderChatMessage } from '../../src/lib/provider/types';
-import type { Tool, ToolContext } from '../../src/lib/agent/registry';
+import { listTools, type Tool, type ToolContext } from '../../src/lib/agent/registry';
+import { toProviderMessages } from '../../src/lib/agent/sanitize';
 
 const USER_A = 101;
 const USER_B = 202;
@@ -1796,6 +1798,7 @@ describe('runAgent: подтверждение через реальный ре�
       userId: USER_A,
       text: 'удали обязательство ТЕСТ-ГЕЙТ',
       mode: 'action',
+      tools: listTools(),
       store: null,
       chatFn: chat.fn,
       profile: PROFILE,
@@ -1819,6 +1822,7 @@ describe('runAgent: подтверждение через реальный ре�
       userId: USER_A,
       text: 'да, удали обязательство ТЕСТ-ГЕЙТ',
       mode: 'action',
+      tools: listTools(),
       store: null,
       chatFn: chat.fn,
       profile: PROFILE,
@@ -1840,6 +1844,7 @@ describe('runAgent: подтверждение через реальный ре�
     await runAgent({
       userId: USER_A,
       text: 'что у меня есть',
+      tools: listTools(),
       store: null,
       chatFn,
       profile: PROFILE,
@@ -2244,6 +2249,7 @@ describe('runAgent: массовое удаление в корзину треб
       userId: USER_A,
       text: 'удали задачу и счёт Main',
       mode: 'action',
+      tools: listTools(),
       store: null,
       chatFn: mixedChat.fn,
       profile: PROFILE,
@@ -2326,5 +2332,231 @@ describe('runAgent: массовое удаление в корзину треб
       'ru',
     );
     expect(prompt).not.toContain('[object Object]');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Журнал messages, неизменность префикса внутри хода и компактация при сохранении
+// ---------------------------------------------------------------------------
+
+describe('runAgent: журнал messages и удержание контекста', () => {
+  beforeEach(() => {
+    resetDb();
+    sqliteDDL(createTableStatements(TABLES));
+  });
+
+  it('пишет реплики пользователя (включая контекст фото/голоса) и ответы агента в messages без потерь', async () => {
+    await ensureUser(USER_A, 'Иван');
+    const store = new MemoryStore();
+    const firstQuery = '[Фото: скриншот счёта]\nПодпись пользователя: сверь баланс';
+    const chat = nativeChat([
+      { content: 'Сверил: на Card USD 100,00 USD.', toolCalls: [] },
+      { content: 'Всё актуально на сегодня.', toolCalls: [] },
+    ]);
+
+    await runAgent({
+      userId: USER_A,
+      text: firstQuery,
+      mode: 'action',
+      tools: [],
+      store,
+      chatFn: chat.fn,
+      profile: PROFILE,
+      now: NOW,
+    });
+    await runAgent({
+      userId: USER_A,
+      text: 'Что ещё осталось?',
+      mode: 'action',
+      tools: [],
+      store,
+      chatFn: chat.fn,
+      profile: PROFILE,
+      now: NOW,
+    });
+
+    const history = await getHistory(USER_A, 20);
+    // getHistory отдаёт свежие сверху (`ORDER BY created_at DESC, id DESC`).
+    expect(history.map((m) => [m.role, m.content])).toEqual([
+      ['assistant', 'Всё актуально на сегодня.'],
+      ['user', 'Что ещё осталось?'],
+      ['assistant', 'Сверил: на Card USD 100,00 USD.'],
+      ['user', firstQuery],
+    ]);
+  });
+
+  it('background-прогон не засоряет пользовательский журнал messages', async () => {
+    await ensureUser(USER_A, 'Иван');
+    const chat = nativeChat([{ content: 'Фоновая сводка.', toolCalls: [] }]);
+
+    const result = await runAgent({
+      userId: USER_A,
+      text: 'Системный промпт рутины',
+      mode: 'action',
+      tools: [],
+      store: null,
+      background: true,
+      chatFn: chat.fn,
+      profile: PROFILE,
+      now: NOW,
+    });
+
+    expect(result.stopReason).toBe('final');
+    expect(await getHistory(USER_A, 20)).toEqual([]);
+  });
+
+  it('skipJournal: true и llm_error не пишут внутренние промпты и сбои в журнал messages', async () => {
+    await ensureUser(USER_A, 'Иван');
+    const skipped = await runAgent({
+      userId: USER_A,
+      text: 'Внутренний промпт разбора',
+      mode: 'action',
+      tools: [],
+      store: null,
+      skipJournal: true,
+      chatFn: async () => ({ content: 'Разобрано.', toolCalls: [] }),
+      profile: PROFILE,
+      now: NOW,
+    });
+    expect(skipped.stopReason).toBe('final');
+
+    const errored = await runAgent({
+      userId: USER_A,
+      text: 'Запрос при сбое LLM',
+      mode: 'action',
+      tools: [],
+      store: null,
+      chatFn: async () => {
+        throw new Error('503 unavailable');
+      },
+      profile: PROFILE,
+      now: NOW,
+    });
+    expect(errored.stopReason).toBe('llm_error');
+    expect(await getHistory(USER_A, 20)).toEqual([]);
+  });
+
+  it('ошибка записи в журнал messages логируется, но не роняет ход агента', async () => {
+    const sqlite = getSqlite();
+    sqlite.exec('DROP TABLE messages');
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const chat = nativeChat([{ content: 'Ответ несмотря на сбой журнала.', toolCalls: [] }]);
+
+    const result = await runAgent({
+      userId: USER_A,
+      text: 'привет',
+      mode: 'action',
+      tools: [],
+      store: null,
+      chatFn: chat.fn,
+      profile: PROFILE,
+      now: NOW,
+    });
+
+    expect(result.stopReason).toBe('final');
+    expect(result.reply).toBe('Ответ несмотря на сбой журнала.');
+    expect(warnSpy).toHaveBeenCalled();
+  });
+
+  it('не режет префикс посреди while-цикла и при сохранении сжимает старые toolResult без сирот', async () => {
+    await ensureUser(USER_A, 'Иван');
+    const store = new MemoryStore();
+    const bigToolPayload = (label: string) =>
+      `${label}:\n${Array.from({ length: 20 }, (_, i) => `• строка ${i + 1}: ${'x'.repeat(180)}`).join('\n')}`;
+
+    const bigReadTool: Tool = {
+      name: 'get_liabilities',
+      effect: { kind: 'read' },
+      description: 'Список обязательств',
+      schema: { type: 'object', properties: { tag: { type: 'string' } } },
+      run: (args) => bigToolPayload(String(args.tag ?? 'данные')),
+    };
+
+    // Ход 1 и Ход 2: вместе ~3730 токенов (< 6000 — оба входят в стартовый префикс).
+    // Внутри Хода 3 три toolResult добавляют ещё ~2900 токенов (итого ~6630 > 6000):
+    // префикс внутри Хода 3 не должен сдвигаться, а при сохранении старые
+    // toolResult сжимаются, оставляя все 3 хода в треде.
+    const filler = 'б'.repeat(2400);
+    await store.save(USER_A, [
+      { role: 'user', content: `Ход 1: проверь обязательства (${filler})` },
+      {
+        role: 'assistant',
+        content: '',
+        meta: { toolCalls: [{ id: 't1', name: 'get_liabilities', args: { tag: 'turn1' } }] },
+      },
+      {
+        role: 'user',
+        content: bigToolPayload('turn1'),
+        meta: { toolResult: { id: 't1', name: 'get_liabilities', ok: true } },
+      },
+      { role: 'assistant', content: `Итог хода 1 (${filler})` },
+      { role: 'user', content: `Ход 2: сверь задачи (${filler})` },
+      {
+        role: 'assistant',
+        content: '',
+        meta: { toolCalls: [{ id: 't2', name: 'get_liabilities', args: { tag: 'turn2' } }] },
+      },
+      {
+        role: 'user',
+        content: bigToolPayload('turn2'),
+        meta: { toolResult: { id: 't2', name: 'get_liabilities', ok: true } },
+      },
+      { role: 'assistant', content: 'Итог хода 2.' },
+    ]);
+
+    const chat = nativeChat([
+      { content: '', toolCalls: [{ id: 'c3_1', name: 'get_liabilities', args: { tag: 'step3a' } }] },
+      { content: '', toolCalls: [{ id: 'c3_2', name: 'get_liabilities', args: { tag: 'step3b' } }] },
+      { content: '', toolCalls: [{ id: 'c3_3', name: 'get_liabilities', args: { tag: 'step3c' } }] },
+      { content: 'Готово: всё учтено.', toolCalls: [] },
+    ]);
+
+    const result = await runAgent({
+      userId: USER_A,
+      text: 'Ход 3: обнови итог',
+      mode: 'action',
+      tools: [bigReadTool],
+      store,
+      chatFn: chat.fn,
+      profile: PROFILE,
+      now: NOW,
+    });
+
+    expect(result.stopReason).toBe('final');
+    expect(chat.requests).toHaveLength(4);
+
+    // Инвариант (b): префикс во всех 4 вызовах LLM внутри одного хода абсолютно одинаков.
+    const prefix0 = chat.requests[0]!.messages;
+    expect(prefix0[0]?.content).toContain('Ход 1: проверь обязательства');
+    expect(chat.requests[1]!.messages.slice(0, prefix0.length)).toEqual(prefix0);
+    expect(chat.requests[2]!.messages.slice(0, prefix0.length)).toEqual(prefix0);
+    expect(chat.requests[3]!.messages.slice(0, prefix0.length)).toEqual(prefix0);
+
+    // Инвариант (c): при сохранении старые toolResult сжаты в одну строку, а ранние реплики уцелели.
+    const saved = store.threads.get(USER_A) ?? [];
+    expect(saved.some((m) => m.content.includes('Ход 1: проверь обязательства'))).toBe(true);
+    expect(saved.some((m) => m.content.includes('Ход 2: сверь задачи'))).toBe(true);
+    expect(saved.some((m) => m.content.includes('Ход 3: обнови итог'))).toBe(true);
+
+    const oldObs1 = saved.find((m) => m.meta?.toolResult && (m.meta.toolResult as { id: string }).id === 't1');
+    const oldObs2 = saved.find((m) => m.meta?.toolResult && (m.meta.toolResult as { id: string }).id === 't2');
+    const curObs = saved.find((m) => m.meta?.toolResult && (m.meta.toolResult as { id: string }).id === 'c3_3');
+    expect(oldObs1?.content).not.toContain('\n');
+    expect(oldObs1?.content.length).toBeLessThanOrEqual(160);
+    expect(oldObs2?.content).not.toContain('\n');
+    expect(oldObs2?.content.length).toBeLessThanOrEqual(160);
+    expect(curObs?.content).toContain('step3c');
+    expect(curObs?.content).toContain('\n');
+
+    // Пары toolCall/toolResult остаются валидными без orphaned tool_calls.
+    const providerMsgs = toProviderMessages(saved);
+    expect(providerMsgs.flatMap((m) => m.toolResults ?? [])).toHaveLength(5);
+
+    // Полный журнал в messages сохранил реплику и ответ.
+    const history = await getHistory(USER_A, 10);
+    expect(history.map((m) => [m.role, m.content])).toEqual([
+      ['assistant', 'Готово: всё учтено.'],
+      ['user', 'Ход 3: обнови итог'],
+    ]);
   });
 });

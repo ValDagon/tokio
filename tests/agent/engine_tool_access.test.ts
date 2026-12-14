@@ -14,7 +14,7 @@ import { TABLES } from '../../src/db/tables';
 import { createTableStatements } from '../../src/db/ddl';
 import { createNote, listNotes } from '../../src/lib/dal/notes';
 import { ensureUser } from '../../src/lib/dal/users';
-import { runAgent, type AgentChatFn } from '../../src/lib/agent/engine';
+import { LOAD_TOOL_DOMAIN_NAME, runAgent, type AgentChatFn } from '../../src/lib/agent/engine';
 
 const USER = 616161;
 const NOW = new Date('2026-03-15T10:00:00.000Z');
@@ -56,16 +56,48 @@ describe('runAgent: read-only ход не выполняет write-тулзы', 
 
     const specs = requests[0]?.tools ?? [];
     const names = specs.map((spec) => spec.name);
-    expect(names.length).toBe(22);
-    expect(names).toContain('get_settings');
-    expect(names).toContain('get_budget_plan');
+    // Daily Core read-only (11) + load_tool_domain = 12
+    expect(names.length).toBe(12);
+    expect(names).toContain('list_tasks');
+    expect(names).toContain('get_fin_balances');
     expect(names).toContain('list_skills');
     expect(names).toContain('read_skill');
+    expect(names).toContain('consult_system_docs');
+    expect(names).toContain('read_daily_diary');
+    expect(names).toContain(LOAD_TOOL_DOMAIN_NAME);
     expect(names).not.toContain('draft_skill');
     expect(names).not.toContain('delete_note');
     expect(names).not.toContain('add_task');
-    expect(names).toContain('list_tasks');
+    expect(names).not.toContain('update_settings');
     expect(requests[0]?.systemPrompt).toContain('только чтение');
+  });
+
+  it('load_tool_domain(config) в read-only General догружает только read-тулзы и никогда write-тулзы', async () => {
+    const requests: { tools?: readonly { name: string }[] }[] = [];
+    const result = await runAgent({
+      userId: USER,
+      text: 'покажи мои настройки',
+      toolAccess: 'read-only',
+      store: null,
+      profile: PROFILE,
+      now: NOW,
+      chatFn: async (request) => {
+        requests.push(request);
+        if (requests.length === 1) {
+          return {
+            content: '',
+            toolCalls: [{ id: 'c1', name: LOAD_TOOL_DOMAIN_NAME, args: { domain: 'config' } }],
+          };
+        }
+        return { content: 'Настройки прочитаны.', toolCalls: [] };
+      },
+    });
+
+    expect(result.stopReason).toBe('final');
+    const afterLoadNames = (requests[1]?.tools ?? []).map((spec) => spec.name);
+    expect(afterLoadNames).toContain('get_settings');
+    expect(afterLoadNames).not.toContain('update_settings');
+    expect(afterLoadNames).not.toContain('reset_or_rollback_settings');
   });
 
   it('тот же вход без ограничения удаляет заметку — гейт не всеобщий', async () => {

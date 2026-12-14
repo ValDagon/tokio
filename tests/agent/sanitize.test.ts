@@ -377,3 +377,126 @@ describe('dropUnfinishedTail: срез незакрытого хвоста', () 
     expect(once).toHaveLength(2);
   });
 });
+
+describe('сохранение контекста: увеличенный бюджет и компактация старых toolResult', () => {
+  it('дефолтный бюджет хранит ~3600 токенов истории без вытеснения ранних ходов', () => {
+    // Каждый ход ~1200 токенов (~4800 символов): 3 хода = ~3600 токенов (> старого 2500, < нового 6000).
+    const chunk = 'а'.repeat(2400);
+    const thread: AgentMessage[] = [
+      { role: 'user', content: `первый вопрос: ${chunk}` },
+      { role: 'assistant', content: `первый ответ: ${chunk}` },
+      { role: 'user', content: `второй вопрос: ${chunk}` },
+      { role: 'assistant', content: `второй ответ: ${chunk}` },
+      { role: 'user', content: `третий вопрос: ${chunk}` },
+      { role: 'assistant', content: `третий ответ: ${chunk}` },
+    ];
+
+    const result = sanitizeThread(thread);
+    expect(result.map((m) => m.content)).toContain(`первый вопрос: ${chunk}`);
+    expect(result).toHaveLength(6);
+  });
+
+  it('compactOldToolResults сжимает старые наблюдения до одной короткой строки, не трогая текущий ход и пары', () => {
+    const bigOldObservation = [
+      'Ваши обязательства:',
+      '• Mobile — 15,00 USD (Card USD)',
+      '• Bank A — 5 000,00 RUB (Card RUB)',
+      '• Music Plus — 4,00 USD (Card USD)',
+      'x'.repeat(2400),
+    ].join('\n');
+    const bigCurrentObservation = [
+      'Текущие задачи:',
+      '• Задача А',
+      '• Задача Б',
+      'y'.repeat(1800),
+    ].join('\n');
+
+    const thread: AgentMessage[] = [
+      { role: 'user', content: 'покажи долги' },
+      { role: 'assistant', content: '', meta: toolCallsMeta([call('c_old', 'get_liabilities')]) },
+      {
+        role: 'user',
+        content: bigOldObservation,
+        meta: observationMeta({ id: 'c_old', name: 'get_liabilities', ok: true }),
+      },
+      { role: 'assistant', content: 'Вот список обязательств.' },
+      { role: 'user', content: 'а теперь задачи' },
+      { role: 'assistant', content: '', meta: toolCallsMeta([call('c_cur', 'list_tasks')]) },
+      {
+        role: 'user',
+        content: bigCurrentObservation,
+        meta: observationMeta({ id: 'c_cur', name: 'list_tasks', ok: true }),
+      },
+      { role: 'assistant', content: 'Вот задачи.' },
+    ];
+
+    const compacted = sanitizeThread(thread, { compactOldToolResults: true });
+
+    // Все реплики пользователя и ответы модели сохранены в приоритете.
+    expect(compacted.map((m) => m.content)).toContain('покажи долги');
+    expect(compacted.map((m) => m.content)).toContain('Вот список обязательств.');
+    expect(compacted.map((m) => m.content)).toContain('а теперь задачи');
+    expect(compacted.map((m) => m.content)).toContain('Вот задачи.');
+
+    // Старый toolResult сжат до одной короткой строки-резюме.
+    const oldObs = compacted[2]!;
+    expect(isObservation(oldObs)).toBe(true);
+    expect(toolResultOf(oldObs)).toEqual({ id: 'c_old', name: 'get_liabilities', ok: true });
+    expect(oldObs.content).not.toContain('\n');
+    expect(oldObs.content.length).toBeLessThanOrEqual(160);
+    expect(oldObs.content).toContain('get_liabilities');
+
+    // Текущий toolResult не сжат.
+    const curObs = compacted[6]!;
+    expect(curObs.content).toBe(bigCurrentObservation);
+
+    // Пары toolCall/toolResult остаются валидными для провайдера без orphaned tool_calls.
+    const provider = toProviderMessages(compacted);
+    expect(provider.flatMap((m) => m.toolResults ?? [])).toEqual([
+      { toolCallId: 'c_old', content: oldObs.content },
+      { toolCallId: 'c_cur', content: bigCurrentObservation },
+    ]);
+
+    // Идемпотентность: повторный прогон не меняет уже сжатое наблюдение.
+    expect(sanitizeThread(compacted, { compactOldToolResults: true })).toEqual(compacted);
+  });
+
+  it('компактация старых наблюдений позволяет удержать ранние реплики в узком бюджете токенов', () => {
+    const huge = `Запись:\n${'о'.repeat(2800)}`;
+    const thread: AgentMessage[] = [
+      { role: 'user', content: 'ход 1' },
+      { role: 'assistant', content: '', meta: toolCallsMeta([call('c1', 'get_liabilities')]) },
+      { role: 'user', content: huge, meta: observationMeta({ id: 'c1', name: 'get_liabilities', ok: true }) },
+      { role: 'assistant', content: 'ответ 1' },
+      { role: 'user', content: 'ход 2' },
+      { role: 'assistant', content: '', meta: toolCallsMeta([call('c2', 'list_tasks')]) },
+      { role: 'user', content: huge, meta: observationMeta({ id: 'c2', name: 'list_tasks', ok: true }) },
+      { role: 'assistant', content: 'ответ 2' },
+      { role: 'user', content: 'ход 3' },
+      { role: 'assistant', content: 'ответ 3' },
+    ];
+
+    const result = sanitizeThread(thread, { maxTokens: 400, compactOldToolResults: true });
+    expect(result.map((m) => m.content)).toContain('ход 1');
+    expect(result.map((m) => m.content)).toContain('ответ 1');
+    expect(result.map((m) => m.content)).toContain('ход 2');
+    expect(result.map((m) => m.content)).toContain('ответ 3');
+  });
+
+  it('sanitizeThread с trim: false всё равно обрезает наблюдения свыше maxObservationChars без сдвига окна', () => {
+    const hugeObs = 'к'.repeat(5000);
+    const thread: AgentMessage[] = [
+      { role: 'user', content: 'ранний вопрос' },
+      { role: 'assistant', content: 'ранний ответ' },
+      { role: 'user', content: 'текущий вопрос' },
+      assistantWithCall('c_huge'),
+      observation('c_huge', hugeObs),
+    ];
+
+    const res = sanitizeThread(thread, { trim: false });
+    expect(res[0]!.content).toBe('ранний вопрос');
+    const obs = res.find((m) => isObservation(m))!;
+    expect(obs.content.length).toBeLessThanOrEqual(4000);
+    expect(obs.content.endsWith('…')).toBe(true);
+  });
+});

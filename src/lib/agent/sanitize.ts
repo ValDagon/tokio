@@ -224,7 +224,7 @@ function repairToolPairing(messages: readonly AgentMessage[]): AgentMessage[] {
 }
 
 export interface TrimOptions {
-  /** Бюджет истории в токенах (upstream: 2500). */
+  /** Бюджет истории в токенах (дефолт: 6000). */
   maxTokens?: number;
   /** Жёсткий предел числа сообщений. */
   maxMessages?: number;
@@ -232,9 +232,10 @@ export interface TrimOptions {
   maxObservationChars?: number;
 }
 
-export const DEFAULT_MAX_TOKENS = 2500;
+export const DEFAULT_MAX_TOKENS = 6000;
 export const DEFAULT_MAX_MESSAGES = 80;
 export const DEFAULT_MAX_OBSERVATION_CHARS = 4000;
+export const COMPACT_OBSERVATION_MAX_CHARS = 160;
 
 /**
  * Во сколько раз окно может превысить бюджет, если иначе из него выпадает
@@ -355,14 +356,56 @@ export function dropUnfinishedTail(messages: readonly AgentMessage[]): AgentMess
   return [];
 }
 
+function compactObservationContent(content: string, result: ThreadToolResult): string {
+  const alreadyCompact =
+    !content.includes('\n') &&
+    !content.includes('\r') &&
+    content.length <= COMPACT_OBSERVATION_MAX_CHARS;
+  if (alreadyCompact) return content;
+
+  const singleLine = content.replace(/[\r\n]+/g, ' · ').replace(/\s+/g, ' ').trim();
+  const prefix = result.name ? `[${result.name}${result.ok ? '' : ' err'}] ` : '';
+  const body = singleLine.startsWith(prefix) ? singleLine : `${prefix}${singleLine}`;
+  const trimmed = truncate(body.trim(), COMPACT_OBSERVATION_MAX_CHARS);
+  return trimmed || result.name || 'ok';
+}
+
+/**
+ * Сжимает результаты инструментов из прошлых ходов (до последней настоящей
+ * реплики пользователя) до одной короткой строки-резюме. Текущий ход и пары
+ * вызов/наблюдение не затрагиваются (`role` и `meta.toolResult` сохраняются).
+ */
+export function compactOldToolResults(messages: readonly AgentMessage[]): AgentMessage[] {
+  let lastHumanIndex = -1;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index]!;
+    if (message.role === 'user' && !isObservation(message)) {
+      lastHumanIndex = index;
+      break;
+    }
+  }
+  if (lastHumanIndex <= 0) return [...messages];
+
+  return messages.map((message, index) => {
+    if (index >= lastHumanIndex) return message;
+    const result = toolResultOf(message);
+    if (!result) return message;
+    const compacted = compactObservationContent(message.content, result);
+    if (compacted === message.content) return message;
+    return { ...cloneMessage(message), content: compacted };
+  });
+}
+
 export interface SanitizeOptions extends TrimOptions {
   /** `false` — только починить пары вызов/наблюдение, без обрезки по бюджету. */
   trim?: boolean;
+  /** Сжать старые результаты инструментов (из прошлых ходов) до одной короткой строки. */
+  compactOldToolResults?: boolean;
 }
 
 /**
  * Полная подготовка истории к отправке модели: мусор → пары вызов/наблюдение →
- * бюджет токенов. Идемпотентна: повторный прогон не меняет результат.
+ * (опц.) компактация старых наблюдений → бюджет токенов. Идемпотентна.
  */
 export function sanitizeThread(
   messages: readonly AgentMessage[] | null | undefined,
@@ -371,7 +414,12 @@ export function sanitizeThread(
   const source = Array.isArray(messages) ? messages : [];
   const wellFormed = source.filter(isWellFormed).map(cloneMessage);
   const repaired = repairToolPairing(wellFormed);
-  return options.trim === false ? repaired : trimThread(repaired, options);
+  const compacted = options.compactOldToolResults ? compactOldToolResults(repaired) : repaired;
+  const maxObservationChars = Math.floor(
+    options.maxObservationChars ?? DEFAULT_MAX_OBSERVATION_CHARS,
+  );
+  const clamped = clampObservations(compacted, maxObservationChars);
+  return options.trim === false ? clamped : trimThread(clamped, options);
 }
 
 // ---------------------------------------------------------------------------

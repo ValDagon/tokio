@@ -36,15 +36,44 @@ export interface TopicsPrefs {
   routeProactivePushes?: boolean;
 }
 
-export interface TopicRuntimeProfile {
+export interface ToolSurfaceProfile {
+  toolDomains: readonly string[];
+  extraToolNames?: readonly string[];
+}
+
+/**
+ * Базовая поверхность инструментов для General и непривязанных веток:
+ * Daily Core (28 инструментов: tasks, notes, 8 повседневных finance,
+ * read_daily_diary, consult_system_docs, 4 правила/скилла) + ленивая догрузка
+ * остальных доменов через `load_tool_domain`.
+ */
+export const GENERAL_TOOL_SURFACE: ToolSurfaceProfile = {
+  toolDomains: ['tasks', 'notes'],
+  extraToolNames: [
+    'add_expense',
+    'add_income',
+    'add_transfer',
+    'add_exchange',
+    'get_fin_balances',
+    'get_liabilities',
+    'mark_liability_paid',
+    'list_transactions',
+    'read_daily_diary',
+    'consult_system_docs',
+    'get_custom_directives',
+    'remember_rule',
+    'list_skills',
+    'read_skill',
+  ],
+};
+
+export interface TopicRuntimeProfile extends ToolSurfaceProfile {
   role: TopicRole;
   defaultName: string;
   iconColor: number;
   mode: AgentMode;
   toolAccess: 'full' | 'read-only';
   lowStimulationMode: boolean;
-  toolDomains: readonly string[];
-  extraToolNames?: readonly string[];
   onlyReadTools?: boolean;
   directiveByLocale: Record<LocaleCode, string>;
 }

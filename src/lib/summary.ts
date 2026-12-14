@@ -16,7 +16,14 @@
  */
 
 import { BASE_CURRENCY, type RateTable, convert, getRates, hasRate, toEurCents } from './dal/fx';
-import { listAccounts, listLiabilities, listTransactions } from './dal/finances';
+import {
+  LIABILITY_DEBT_QUEUES,
+  LIABILITY_DEBT_QUEUE_RANK,
+  LIABILITY_DEBT_TITLES,
+  listAccounts,
+  listLiabilities,
+  listTransactions,
+} from './dal/finances';
 import { listDoses } from './dal/medications';
 import {
   CLOCK_STALL_AFTER_MINUTES,
@@ -57,27 +64,8 @@ const DISTANT_HORIZON_DAYS = 14;
 /** Сентинел «срок очень далеко» — сравниваем ISO-строки лексикографически. */
 const FAR_FUTURE_ISO = '9999-12-31T23:59:59.999Z';
 
-/** Порядок очередей в `/debts` (не зависит от сортировки DAL). */
-const QUEUE_RANK: Record<string, number> = {
-  bank: 0,
-  queue_1: 1,
-  queue_2: 2,
-  queue_3: 3,
-  investors: 4,
-  service: 5,
-  subscription: 6,
-};
-
-/** Очереди, которые считаются «долгом» (в сумму долга входят только они). */
-const DEBT_QUEUES = new Set(['bank', 'queue_1', 'queue_2', 'queue_3', 'investors']);
-
-const QUEUE_TITLES: Record<string, string> = {
-  bank: '🏦 <b>Банковские кредиты:</b>',
-  queue_1: '🔴 <b>1-я очередь:</b>',
-  queue_2: '🟡 <b>2-я очередь:</b>',
-  queue_3: '⚪️ <b>3-я очередь:</b>',
-  investors: '💼 <b>Инвесторы:</b>',
-};
+/** Максимальный ранг неизвестной очереди (после всех известных). */
+const UNKNOWN_QUEUE_RANK = 8;
 
 const MONTHS_NOMINATIVE = [
   'январь',
@@ -833,7 +821,7 @@ export async function balanceSummary(userId: number, opts: SummaryOptions = {}):
 // ---------------------------------------------------------------------------
 
 function liabilitySortRank(liability: LiabilityRow): number {
-  return QUEUE_RANK[String(liability.queue)] ?? 7;
+  return LIABILITY_DEBT_QUEUE_RANK[String(liability.queue)] ?? UNKNOWN_QUEUE_RANK;
 }
 
 function debtRow(liability: LiabilityRow, month: string): string {
@@ -929,7 +917,7 @@ export async function debtsSummary(userId: number, opts: SummaryOptions = {}): P
 
   let totalDebtEurCents = 0;
   for (const liability of ordered) {
-    if (!DEBT_QUEUES.has(String(liability.queue))) continue;
+    if (!LIABILITY_DEBT_QUEUES.has(String(liability.queue))) continue;
     totalDebtEurCents += Math.round(liability.amountEurCents);
   }
 
@@ -975,7 +963,7 @@ export async function debtsSummary(userId: number, opts: SummaryOptions = {}): P
     const queue = String(liability.queue);
     if (queue !== previousQueue) {
       if (previousQueue !== null) htmlLines.push('');
-      htmlLines.push(QUEUE_TITLES[queue] ?? `<b>${escapeHtml(queue)}:</b>`);
+      htmlLines.push(LIABILITY_DEBT_TITLES[queue] ?? `<b>${escapeHtml(queue)}:</b>`);
       previousQueue = queue;
     }
     htmlLines.push(debtRow(liability, month));

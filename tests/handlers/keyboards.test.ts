@@ -323,6 +323,29 @@ describe('deep-link хелперы Mini App', () => {
     expect(
       resolveAgentStartAppParam([{ ok: true, action: { name: 'link_liability_account' } }]),
     ).toBe('debts');
+    expect(
+      resolveAgentStartAppParam([
+        { ok: true, action: { name: 'add_tasks_batch' }, data: { created: [11, 12], count: 2 } },
+      ]),
+    ).toBe('tasks');
+    expect(
+      resolveAgentStartAppParam([
+        { ok: true, action: { name: 'set_reminder' }, data: { task_id: 15 } },
+      ]),
+    ).toBe('task_15');
+    expect(
+      resolveAgentStartAppParam([
+        { ok: true, action: { name: 'auto_detect_tasks' }, data: { task_id: 22 } },
+      ]),
+    ).toBe('task_22');
+    expect(
+      resolveAgentStartAppParam([
+        { ok: true, action: { name: 'delete_task' }, data: { task_id: 30, deleted: true } },
+      ]),
+    ).toBe('tasks');
+    expect(
+      resolveAgentStartAppParam([{ ok: false, action: { name: 'add_tasks_batch' } }]),
+    ).toBeNull();
 
     // Неудачный шаг пропускается
     expect(

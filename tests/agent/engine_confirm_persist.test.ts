@@ -39,6 +39,7 @@ import {
   type AgentChatFn,
   type AgentThreadStore,
 } from '../../src/lib/agent/engine';
+import { listTools } from '../../src/lib/agent/registry';
 import { CONFIRM_PROMPT_KEY, toolCallsOf } from '../../src/lib/agent/sanitize';
 import type { AgentMessage } from '../../src/types';
 
@@ -83,6 +84,7 @@ async function askDelete(store?: AgentThreadStore): Promise<Awaited<ReturnType<t
     text: `удали обязательство ${LIABILITY}`,
     mode: 'action',
     profile: PROFILE,
+    tools: listTools(),
     chatFn,
     now: NOW,
     clock: () => NOW_MS,
@@ -123,6 +125,7 @@ async function replyWith(text: string): Promise<Awaited<ReturnType<typeof runAge
     text,
     mode: 'action',
     profile: PROFILE,
+    tools: listTools(),
     chatFn,
     now: NOW,
     clock: () => NOW_MS,
@@ -142,6 +145,7 @@ async function runIn(
     text,
     mode: 'action',
     profile: PROFILE,
+    tools: listTools(),
     chatFn,
     now: new Date(clockMs),
     clock: () => clockMs,

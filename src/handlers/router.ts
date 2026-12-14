@@ -1081,6 +1081,7 @@ async function defaultAgentTriage(
     text: prompt,
     threadId: tid,
     store: createTopicThreadStore(tid),
+    skipJournal: true,
   });
   if (isLlmErrorReply(result.reply)) throw new Error(result.reply);
   return { count: pending.length, text: toSafeEditMarkdownHtml(result.reply) };

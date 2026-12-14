@@ -28,6 +28,7 @@ import {
   type AgentChatRequest,
   type AgentThreadStore,
 } from '../../src/lib/agent/engine';
+import { listTools } from '../../src/lib/agent/registry';
 import {
   CONFIRM_PROMPT_KEY,
   observationMeta,
@@ -131,6 +132,7 @@ describe('экспирация треда', () => {
       text: 'мне скучно',
       mode: 'action',
       profile: PROFILE,
+      tools: listTools(),
       chatFn: chat.fn,
       store: memoryStore(unfinishedThread()),
       now: NOW,
@@ -155,6 +157,7 @@ describe('экспирация треда', () => {
       text: 'а что с моим обязательством?',
       mode: 'action',
       profile: PROFILE,
+      tools: listTools(),
       chatFn: chat.fn,
       store: memoryStore(unfinishedThread()),
       now: NOW,
@@ -199,6 +202,7 @@ describe('экспирация треда', () => {
       text: 'да',
       mode: 'action',
       profile: PROFILE,
+      tools: listTools(),
       chatFn: chat.fn,
       store: memoryStore(thread),
       now: NOW,

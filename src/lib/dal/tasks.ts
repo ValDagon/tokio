@@ -172,6 +172,7 @@ export const SYSTEM_CATEGORIES: readonly string[] = [
   'Поиск работы',
   'Хобби',
   'Быт',
+  'Финансы',
   'Другое',
 ];
 

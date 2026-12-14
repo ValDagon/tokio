@@ -255,6 +255,16 @@ function shortDate(date: Date, timeZone: string): string {
   return `${formatDate(date, timeZone).slice(0, 5)} ${timeKey(date, timeZone)}`;
 }
 
+const CATEGORY_ALIASES: Record<string, string> = {
+  finance: 'финансы',
+  finances: 'финансы',
+  деньги: 'финансы',
+  бюджет: 'финансы',
+  долги: 'финансы',
+  оплата: 'финансы',
+  платежи: 'финансы',
+};
+
 const SUBCATEGORY_ALIASES: Record<string, string> = {
   'ютуб': 'youtube',
   'ютюб': 'youtube',
@@ -279,7 +289,13 @@ function matchCategory(
   if (exact) return exact;
   const needle = normName(rawName);
   if (!needle) return null;
-  return categories.find((c) => normName(c.name) === needle) ?? null;
+  const canonical = CATEGORY_ALIASES[needle] ?? needle;
+  return (
+    categories.find((c) => {
+      const candidate = normName(c.name);
+      return candidate === needle || candidate === canonical;
+    }) ?? null
+  );
 }
 
 async function loadAllSubcategories(
@@ -506,7 +522,7 @@ async function setReminder(args: ToolArgs, ctx: ToolContext): Promise<ToolOutcom
     const whenLabel = formatTelegramTime(when, dateInWords(when, ctx.timezone), 'dt');
     return {
       ok: true,
-      content: `⏰ Напоминание установлено! Я пришлю уведомление в Telegram ${whenLabel} по задаче: «${task.title}»${recDesc}${tail}`,
+      content: `⏰ Напоминание установлено! Я пришлю уведомление в Telegram ${whenLabel} по задаче: «${task.title}»${recDesc}${tail} [#${task.id}]`,
       data: {
         task_id: task.id,
         title: task.title,
@@ -602,6 +618,7 @@ async function addTask(args: ToolArgs, ctx: ToolContext): Promise<ToolOutcome> {
               : 'без категории';
     let content = `${task.itemType === 'event' ? 'Записал событие' : 'Записал задачу'}: «${task.title}» (категория: ${categoryPart})${recDesc}${remindDesc}`;
     if (stepsCreated > 0) content += ` с ${stepsCreated} шагами`;
+    content += ` [#${task.id}]`;
 
     return {
       ok: true,
@@ -643,7 +660,7 @@ interface BatchLine {
 
 /**
  * Пакетное добавление задач (импорт списка со скриншота или из текста).
- * Дата одна на задачу: `remind_at ?? due_at` → due = remind (как в upstream).
+ * `due_at` и `remind_at` хранятся раздельно; напоминание без срока → `dueAt = remindAt` (как в `addTask`).
  */
 async function addTasksBatch(args: ToolArgs, ctx: ToolContext): Promise<ToolOutcome> {
   const raw = args.tasks;
@@ -673,7 +690,8 @@ async function addTasksBatch(args: ToolArgs, ctx: ToolContext): Promise<ToolOutc
     const itemTypeParsed = readItemType(entry.item_type);
     if (!itemTypeParsed.ok) return fail(itemTypeParsed.content);
 
-    const moment = reminder.value ?? due.value;
+    const remindAt = reminder.value;
+    const dueAt = due.value ?? remindAt;
     const categoryName = asText(entry.category_name) ?? asText(entry.category);
     const subcategoryName = asText(entry.subcategory_name) ?? asText(entry.subcategory);
 
@@ -683,8 +701,8 @@ async function addTasksBatch(args: ToolArgs, ctx: ToolContext): Promise<ToolOutc
       categoryName,
       subcategoryName,
       notes: asText(entry.notes),
-      remindAt: moment ? toIso(moment) : null,
-      dueAt: moment ? toIso(moment) : null,
+      remindAt: remindAt ? toIso(remindAt) : null,
+      dueAt: dueAt ? toIso(dueAt) : null,
       recurrence: recurrence.value,
     });
   }
@@ -723,7 +741,7 @@ async function addTasksBatch(args: ToolArgs, ctx: ToolContext): Promise<ToolOutc
             : 'без категории';
       const recPart = line.recurrence ? ` [🔁 ${recurrenceRu(line.recurrence)}]` : '';
       const notePart = line.notes ? ` — ${line.notes}` : '';
-      lines.push(`• «${line.title}» [${cat}]${recPart}${notePart}`);
+      lines.push(`• «${line.title}» [${cat}]${recPart}${notePart} [#${task.id}]`);
     }
 
     return {

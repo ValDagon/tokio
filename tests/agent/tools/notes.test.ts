@@ -114,11 +114,11 @@ describe('add_note', () => {
     const outcome = await run('add_note', { text: 'Купить молоко' });
 
     expect(outcome.ok).toBe(true);
+    const data = outcome.data as NoteData;
     expect(outcome.content).toBe(
-      'Записал в заметки: «Купить молоко...» (сохранено в «Сырое» — останется в первозданном виде без ночной обработки)',
+      `Записал в заметки: «Купить молоко...» (сохранено в «Сырое» — останется в первозданном виде без ночной обработки) [#${data.note_id}]`,
     );
 
-    const data = outcome.data as NoteData;
     expect(data.column).toBe('raw');
     expect(data.column_name).toBe('Сырое');
 
@@ -144,11 +144,11 @@ describe('add_note', () => {
     const outcome = await run('add_note', { text: 'Люблю тишину', column: 'о себе' });
 
     expect(outcome.ok).toBe(true);
+    const data = outcome.data as NoteData;
     expect(outcome.content).toBe(
-      'Записал в заметки: «Люблю тишину...» (сохранено в «О себе»)',
+      `Записал в заметки: «Люблю тишину...» (сохранено в «О себе») [#${data.note_id}]`,
     );
 
-    const data = outcome.data as NoteData;
     expect(data.column).toBe('note');
     expect(data.column_name).toBe('О себе');
 

@@ -304,7 +304,8 @@
     "deadline_trash_hint": "削除した項目は30日間ゴミ箱に保存され、復元できます。",
     "deadline_irreversible_hint": "元に戻せない操作は取り消せません — 結果を確認してください。",
     "deadline_gathered_header": "集められた内容:",
-    "deadline_tail": "残りは次のメッセージで。"
+    "deadline_tail": "上記の内容はすでに保存されています。まとめが必要な場合は、次のメッセージで教えてください。",
+    "deadline_read_tail": "分析や続きが必要な場合は、次のメッセージで教えてください。"
   },
   "diary": {
     "emptyToday": "📔 今日の日記はまだ空です。「Diary, ...」と書くか話しかけると、整えて保存します。",

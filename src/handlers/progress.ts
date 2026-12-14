@@ -136,20 +136,32 @@ export const HEAVY_TOOLS: ReadonlySet<string> = new Set([
   'search_notes',
 ]);
 
+/** Окно свежести недавнего дедлайна (15 мин): дальше индикатор не открывается заранее. */
+const RECENT_DEADLINE_MS = 15 * 60 * 1_000;
+
 /**
  * Был ли прошлый ход этого пользователя медленным.
  *
  * Читается в начале хода, до `startTurnTrace` движка, поэтому в `kv` ещё лежит
- * крошка **прошлого** хода: её `startedAt` и `updatedAt` (последняя метка —
- * `send`) дают фактическую длительность. Счётчик `deadlineTurns` — второй
- * признак: ход, упёршийся в бюджет, медленный по определению. Оба поля живут в
- * `turn_stats:v1` / `turn_trace:v1`, новых записей индикатор не заводит.
+ * крошка **прошлого** хода (`turn_trace:v1`): проверяем свежесть его дедлайна
+ * (`deadlineAt` в окне `RECENT_DEADLINE_MS`) или фактическую длительность
+ * (`updatedAt - startedAt >= PROGRESS_SHOW_AFTER_MS`). Вечный `stats.deadlineTurns`
+ * не используется, чтобы после быстрых ходов индикатор не открывался на шаге 0.
  */
-async function slowTurnHistory(userId: number): Promise<boolean> {
+async function slowTurnHistory(userId: number, nowMs: number): Promise<boolean> {
   try {
-    const { trace, stats } = await readTurnTrace(userId);
-    if (Math.max(0, Number(stats?.deadlineTurns) || 0) > 0) return true;
+    const { trace } = await readTurnTrace(userId);
     if (!trace) return false;
+    if (trace.deadlineAt) {
+      const deadlineAtMs = Date.parse(trace.deadlineAt);
+      if (
+        Number.isFinite(deadlineAtMs) &&
+        nowMs - deadlineAtMs >= 0 &&
+        nowMs - deadlineAtMs <= RECENT_DEADLINE_MS
+      ) {
+        return true;
+      }
+    }
     const startedAtMs = Date.parse(trace.startedAt);
     const updatedAtMs = Date.parse(trace.updatedAt);
     if (!Number.isFinite(startedAtMs) || !Number.isFinite(updatedAtMs)) return false;
@@ -309,7 +321,7 @@ export function startTurnProgress(options: TurnProgressOptions): TurnProgress {
     await sweepStaleProgress(chatId, effectiveThreadId);
     // Медленная история читается до `startTurnTrace` движка: крошка в `kv` ещё
     // принадлежит прошлому ходу этого пользователя.
-    slowHistory = await slowTurnHistory(userId);
+    slowHistory = await slowTurnHistory(userId, now());
     await typing();
   };
 

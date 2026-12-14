@@ -44,6 +44,7 @@ import { CUSTOM_INSTRUCTIONS_SLUG } from '../../src/lib/agent/constants';
 import { upsertChapter } from '../../src/lib/dal/docs';
 import { ensureAccounts, listAccounts, listTransactions } from '../../src/lib/dal/finances';
 import { kvGet, kvSetIfAbsent } from '../../src/lib/dal/misc';
+import { getHistory } from '../../src/lib/dal/inbox';
 import { listNotes } from '../../src/lib/dal/notes';
 import { listTasks } from '../../src/lib/dal/tasks';
 import { ensureUser } from '../../src/lib/dal/users';
@@ -1461,5 +1462,19 @@ describe('фото + подпись, задачи со скриншота и п�
     expect(runAgentMock).toHaveBeenCalledTimes(1);
     const tasks = await listTasks(USER, { status: 'todo' });
     expect(tasks.some((t) => t.title.includes('Проверить банк'))).toBe(true);
+  });
+
+  it('фото баланса без подписи (без runAgent) пишет реплику и ответ в messages ровно один раз', async () => {
+    await ensureAccounts(USER, [{ name: 'AlphaBank', currency: 'KZT', initialBalanceCents: 0 }]);
+
+    await answer(BYTES_A, balanceResult([snapshot()]));
+
+    expect(runAgentMock).not.toHaveBeenCalled();
+    const history = await getHistory(USER, 10);
+    expect(history).toHaveLength(2);
+    expect(history[0]?.role).toBe('assistant');
+    expect(history[0]?.content).toContain('Баланс AlphaBank');
+    expect(history[1]?.role).toBe('user');
+    expect(history[1]?.content).toContain('Скриншот AlphaBank');
   });
 });

@@ -49,6 +49,9 @@ import {
   updateLiability,
   withTransaction,
   EXCHANGE_TOPUP_SUFFIX,
+  LIABILITY_QUEUE_LABELS,
+  LIABILITY_QUEUE_ORDER_LIST,
+  VALID_LIABILITY_QUEUES,
 } from '../../dal/finances';
 import {
   getLatestRate,
@@ -234,17 +237,6 @@ function booleanArg(value: unknown): boolean | undefined | null {
   }
   return null;
 }
-
-const VALID_LIABILITY_QUEUES: readonly string[] = [
-  'subscription',
-  'service',
-  'bank',
-  'queue_1',
-  'queue_2',
-  'queue_3',
-  'queue_4',
-  'investors',
-];
 
 const VALID_ACCOUNT_ENVELOPES: readonly AccountEnvelope[] = ['spendable', 'reserved'];
 
@@ -511,7 +503,7 @@ async function addExpense(args: ToolArgs, ctx: ToolContext): Promise<ToolOutcome
       ok: true,
       content:
         `Записал расход: ${formatCents(tx.amountCents)} ${tx.currency} ` +
-        `на «${categoryName}» со счёта «${account.name}»${note}${uncoveredNote}`,
+        `на «${categoryName}» со счёта «${account.name}»${note}${uncoveredNote} [#${tx.id}]`,
       data: {
         transaction_id: tx.id,
         amount_cents: tx.amountCents,
@@ -562,7 +554,7 @@ async function addIncome(args: ToolArgs, ctx: ToolContext): Promise<ToolOutcome>
       ok: true,
       content:
         `Записал доход: ${formatCents(tx.amountCents)} ${tx.currency} ` +
-        `на счёт «${account.name}»${note}`,
+        `на счёт «${account.name}»${note} [#${tx.id}]`,
       data: {
         transaction_id: tx.id,
         amount_cents: tx.amountCents,
@@ -642,7 +634,7 @@ async function addTransfer(args: ToolArgs, ctx: ToolContext): Promise<ToolOutcom
       ok: true,
       content:
         `Перевёл ${formatCents(tx.amountCents)} ${tx.currency} ` +
-        `с «${from.name}» на «${to.name}»`,
+        `с «${from.name}» на «${to.name}» [#${tx.id}]`,
       data: {
         transaction_id: tx.id,
         amount_cents: tx.amountCents,
@@ -774,7 +766,7 @@ async function addExchange(args: ToolArgs, ctx: ToolContext): Promise<ToolOutcom
       content:
         `Обменял ${formatCents(fromAmountCents)} ${fromCurrency} → ` +
         `${formatCents(toAmountCents)} ${toCurrency}.${rateLine} ` +
-        `Балансы счетов «${from.name}» и «${to.name}» обновлены.`,
+        `Балансы счетов «${from.name}» и «${to.name}» обновлены [#${result.out.id}].`,
       data: {
         transaction_id: result.out.id,
         group_id: result.groupId,
@@ -867,7 +859,7 @@ async function setBudgetTool(args: ToolArgs, ctx: ToolContext): Promise<ToolOutc
           limitAmountEurCents: prev.limitAmountEurCents,
         });
         const label = catNames.get(prev.categoryId) ?? `#${prev.categoryId}`;
-        copiedLines.push(`• ${label}: ${formatCents(saved.limitAmountEurCents)} €`);
+        copiedLines.push(`• ${label}: ${formatCents(saved.limitAmountEurCents)} € [#${saved.id}]`);
       }
 
       if (copiedLines.length === 0) {
@@ -910,7 +902,7 @@ async function setBudgetTool(args: ToolArgs, ctx: ToolContext): Promise<ToolOutc
     return {
       ok: true,
       content:
-        `Установил бюджет на ${month}: «${categoryName}» — ${formatCents(budget.limitAmountEurCents)} €`,
+        `Установил бюджет на ${month}: «${categoryName}» — ${formatCents(budget.limitAmountEurCents)} € [#${budget.id}]`,
       data: {
         budget_id: budget.id,
         month: budget.month,
@@ -1476,7 +1468,7 @@ async function setAccountBalanceTool(args: ToolArgs, ctx: ToolContext): Promise<
       ok: true,
       content:
         `Баланс счёта «${created.name}» (${created.currency}) установлен: ` +
-        `${formatCents(created.currentBalanceCents)} ${created.currency}.`,
+        `${formatCents(created.currentBalanceCents)} ${created.currency} [#${created.id}].`,
       data: { account_id: created.id, balance_cents: created.currentBalanceCents, created: true },
     };
   } catch (error) {
@@ -1923,24 +1915,6 @@ async function linkLiabilityAccount(args: ToolArgs, ctx: ToolContext): Promise<T
 // get_liabilities
 // ---------------------------------------------------------------------------
 
-const QUEUE_LABELS: Readonly<Record<string, string>> = {
-  subscription: 'Подписки',
-  service: 'Услуги',
-  queue_1: 'Очередь 1',
-  queue_2: 'Очередь 2',
-  queue_3: 'Очередь 3',
-  queue_4: 'Очередь 4',
-};
-
-const QUEUE_ORDER: readonly string[] = [
-  'subscription',
-  'service',
-  'queue_1',
-  'queue_2',
-  'queue_3',
-  'queue_4',
-];
-
 /** Список активных обязательств и долгов с группировкой по очередям. */
 async function getLiabilities(_args: ToolArgs, ctx: ToolContext): Promise<ToolOutcome> {
   try {
@@ -1966,14 +1940,16 @@ async function getLiabilities(_args: ToolArgs, ctx: ToolContext): Promise<ToolOu
       else groups.set(queue, [item]);
     }
 
-    const knownQueues = QUEUE_ORDER.filter((queue) => groups.has(queue));
-    const otherQueues = [...groups.keys()].filter((queue) => !QUEUE_ORDER.includes(queue)).sort();
+    const knownQueues = LIABILITY_QUEUE_ORDER_LIST.filter((queue) => groups.has(queue));
+    const otherQueues = [...groups.keys()]
+      .filter((queue) => !LIABILITY_QUEUE_ORDER_LIST.includes(queue))
+      .sort();
 
     const lines = ['📋 Ваши обязательства и долги:'];
     for (const queue of [...knownQueues, ...otherQueues]) {
       const items = groups.get(queue) ?? [];
       lines.push('');
-      lines.push(`${QUEUE_LABELS[queue] ?? queue}:`);
+      lines.push(`${LIABILITY_QUEUE_LABELS[queue] ?? queue}:`);
       for (const item of items) {
         const monthlyCents =
           item.monthlyPaymentCents > 0 ? item.monthlyPaymentCents : item.amountCents;
@@ -2228,8 +2204,8 @@ async function addLiabilityTool(args: ToolArgs, ctx: ToolContext): Promise<ToolO
     return {
       ok: true,
       content:
-        `✅ Добавил обязательство «${created.name}» (${QUEUE_LABELS[String(created.queue)] ?? String(created.queue)}): ` +
-        `${formatCents(displayCents)} ${created.currency}${daySuffix}${accountSuffix}.`,
+        `✅ Добавил обязательство «${created.name}» (${LIABILITY_QUEUE_LABELS[String(created.queue)] ?? String(created.queue)}): ` +
+        `${formatCents(displayCents)} ${created.currency}${daySuffix}${accountSuffix} [#${created.id}].`,
       data: {
         liability_id: created.id,
         name: created.name,
@@ -2332,7 +2308,7 @@ async function updateLiabilityTool(args: ToolArgs, ctx: ToolContext): Promise<To
     }
     if (queueRaw) {
       patch.queue = queueRaw as LiabilityQueue;
-      changes.push(`очередь: ${QUEUE_LABELS[queueRaw] ?? queueRaw}`);
+      changes.push(`очередь: ${LIABILITY_QUEUE_LABELS[queueRaw] ?? queueRaw}`);
     }
     if (currency) {
       patch.currency = currency;
@@ -2488,7 +2464,7 @@ async function createAccountTool(args: ToolArgs, ctx: ToolContext): Promise<Tool
 
     return {
       ok: true,
-      content: `✅ Создал счёт «${created.name}» (${created.currency}, конверт: ${created.envelope}), баланс: ${formatCents(created.currentBalanceCents)} ${created.currency}.`,
+      content: `✅ Создал счёт «${created.name}» (${created.currency}, конверт: ${created.envelope}), баланс: ${formatCents(created.currentBalanceCents)} ${created.currency} [#${created.id}].`,
       data: {
         account_id: created.id,
         name: created.name,

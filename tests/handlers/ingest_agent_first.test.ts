@@ -32,6 +32,7 @@ import { ensureAccounts } from '../../src/lib/dal/finances';
 import { listFailureAggregates } from '../../src/lib/evolution';
 import { ensureUser } from '../../src/lib/dal/users';
 import { parseFinancialIntent } from '../../src/lib/financial-parser';
+import { getHistory } from '../../src/lib/dal/inbox';
 import { listNotes } from '../../src/lib/dal/notes';
 import * as sttModule from '../../src/lib/stt';
 import * as geminiModule from '../../src/lib/gemini';
@@ -100,7 +101,7 @@ describe('T0b — свободный текст доходит до агента
 
   it('финансовая инструкция без цифр не превращается в заметку молча', async () => {
     const text =
-      'Все что было на Freedom, пока с Bybit. На Bybit только долларовый счет, ' +
+      'Все что было на Card A, пока с Card B. На Card B только долларовый счет, ' +
       'сконвертируй суммы (с округлением в большую сторону)';
 
     await smartIngest({ userId: USER, chatId: CHAT, text, forwarded: false });
@@ -807,5 +808,46 @@ describe('разговорный режим (/talk и «просто погов�
 
     const stored = await kvGet(`talk_mode:v1:${USER}`);
     expect(stored).toBeNull();
+  });
+});
+
+describe('журнал messages для веток ingest без runAgent', () => {
+  it('пишет дневник, пересылку, fallback после llm_error и не дублирует при ответе runAgent', async () => {
+    vi.spyOn(geminiModule, 'chat').mockRejectedValueOnce(new Error('offline'));
+    await smartIngest({ userId: USER, chatId: CHAT, text: 'Дневник: отличное утро', forwarded: false });
+
+    await smartIngest({ userId: USER, chatId: CHAT, text: 'Пересланная мысль', forwarded: true });
+
+    runAgentMock.mockResolvedValueOnce({
+      reply: 'Не удалось получить ответ от модели. Попробуйте ещё раз через минуту.',
+      mode: 'auto',
+      steps: [],
+      stopReason: 'llm_error',
+      thread: [],
+    });
+    await smartIngest({ userId: USER, chatId: CHAT, text: 'потратил 15 eur кофе', forwarded: false });
+
+    const history = await getHistory(USER, 20);
+    // Каждая из 3 веток записала ровно 1 пару [user, assistant] = 6 строк.
+    expect(history).toHaveLength(6);
+    expect(history.map((m) => [m.role, m.content])).toEqual([
+      ['assistant', expect.stringContaining('15')],
+      ['user', 'потратил 15 eur кофе'],
+      ['assistant', expect.stringContaining('сохранена')],
+      ['user', 'Пересланная мысль'],
+      ['assistant', expect.stringContaining('Записал в дневник')],
+      ['user', 'Дневник: отличное утро'],
+    ]);
+
+    // Когда агент отработал (final), smartIngest НЕ дописывает дубль поверх runAgent.
+    runAgentMock.mockResolvedValueOnce({
+      reply: 'Готово: ответил агент.',
+      mode: 'action',
+      steps: [],
+      stopReason: 'final',
+      thread: [],
+    });
+    await smartIngest({ userId: USER, chatId: CHAT, text: 'агентский вопрос', forwarded: false });
+    expect(await getHistory(USER, 20)).toHaveLength(6);
   });
 });

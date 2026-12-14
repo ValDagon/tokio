@@ -39,6 +39,7 @@ import {
 import type { BackupFile } from '../src/lib/backup';
 import { routineRunKey, saveUserPrefs } from '../src/lib/prefs';
 import { kvGet, kvSet } from '../src/lib/dal/misc';
+import { runAgent } from '../src/lib/agent/engine';
 
 type Row = Record<string, unknown>;
 
@@ -1008,5 +1009,36 @@ describe('restoreFromJson', () => {
     const res = await importBackup(TARGET, exported, { mode: 'replace' });
     expect(res.tables.preferences).toEqual({ inserted: 1, skipped: 0 });
     expect(await kvGet(staleTargetRoutineKey)).toBeNull();
+  });
+
+  it('exportUserData и importBackup подхватывают журнал messages, записанный ходами runAgent', async () => {
+    await ensureUser(USER, 'Владелец');
+    await ensureUser(TARGET, 'Получатель');
+
+    await runAgent({
+      userId: USER,
+      text: 'Запиши встречу в 15:00',
+      mode: 'action',
+      tools: [],
+      store: null,
+      chatFn: async () => ({ content: 'Встреча записана на 15:00.', toolCalls: [] }),
+    });
+
+    const exported = await exportUserData(USER);
+    expect(exported.counts.messages).toBe(2);
+    expect(exported.tables.messages?.map((row) => [row.role, row.content])).toEqual([
+      ['user', 'Запиши встречу в 15:00'],
+      ['assistant', 'Встреча записана на 15:00.'],
+    ]);
+
+    const imported = await importBackup(TARGET, exported, { mode: 'replace' });
+    expect(imported.tables.messages).toEqual({ inserted: 2, skipped: 0 });
+
+    const targetExport = await exportUserData(TARGET);
+    expect(targetExport.counts.messages).toBe(2);
+    expect(targetExport.tables.messages?.map((row) => [row.role, row.content])).toEqual([
+      ['user', 'Запиши встречу в 15:00'],
+      ['assistant', 'Встреча записана на 15:00.'],
+    ]);
   });
 });

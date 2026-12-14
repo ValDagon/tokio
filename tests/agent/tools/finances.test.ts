@@ -312,19 +312,19 @@ describe('add_exchange: курс, округление и подтвержден
   it('без to_amount считает сумму по курсу на дату операции', async () => {
     await setRates('2026-03-15', { USD: 1.08 });
     const eur = await createAccount(USER_A, {
-      name: 'Freedom Bank',
+      name: 'Bank EUR',
       currency: 'EUR',
       initialBalanceCents: 50_000,
     });
-    const usd = await createAccount(USER_A, { name: 'ByBit', currency: 'USD' });
+    const usd = await createAccount(USER_A, { name: 'Card USD', currency: 'USD' });
 
     const outcome = await run(
       'add_exchange',
       {
-        from_account: 'Freedom Bank',
+        from_account: 'Bank EUR',
         from_amount: '100',
         from_currency: 'EUR',
-        to_account: 'ByBit',
+        to_account: 'Card USD',
         to_currency: 'USD',
       },
       ctxA,
@@ -342,19 +342,19 @@ describe('add_exchange: курс, округление и подтвержден
   it('округляет сумму зачисления вверх до ,99', async () => {
     await setRates('2026-03-15', { USD: 1.0023 });
     await createAccount(USER_A, {
-      name: 'Freedom Bank',
+      name: 'Bank EUR',
       currency: 'EUR',
       initialBalanceCents: 50_000,
     });
-    const usd = await createAccount(USER_A, { name: 'ByBit', currency: 'USD' });
+    const usd = await createAccount(USER_A, { name: 'Card USD', currency: 'USD' });
 
     const outcome = await run(
       'add_exchange',
       {
-        from_account: 'Freedom Bank',
+        from_account: 'Bank EUR',
         from_amount: '100',
         from_currency: 'EUR',
-        to_account: 'ByBit',
+        to_account: 'Card USD',
         to_currency: 'USD',
       },
       ctxA,
@@ -366,19 +366,19 @@ describe('add_exchange: курс, округление и подтвержден
   });
   it('без курсов — отказ, счета не тронуты', async () => {
     const eur = await createAccount(USER_A, {
-      name: 'Freedom Bank',
+      name: 'Bank EUR',
       currency: 'EUR',
       initialBalanceCents: 50_000,
     });
-    await createAccount(USER_A, { name: 'ByBit', currency: 'USD' });
+    await createAccount(USER_A, { name: 'Card USD', currency: 'USD' });
 
     const outcome = await run(
       'add_exchange',
       {
-        from_account: 'Freedom Bank',
+        from_account: 'Bank EUR',
         from_amount: '100',
         from_currency: 'EUR',
-        to_account: 'ByBit',
+        to_account: 'Card USD',
         to_currency: 'USD',
       },
       ctxA,
@@ -393,19 +393,19 @@ describe('add_exchange: курс, округление и подтвержден
     // NOW = 2026-03-15, курс двухнедельной давности
     await setRates('2026-03-01', { USD: 1.08 });
     const eur = await createAccount(USER_A, {
-      name: 'Freedom Bank',
+      name: 'Bank EUR',
       currency: 'EUR',
       initialBalanceCents: 50_000,
     });
-    await createAccount(USER_A, { name: 'ByBit', currency: 'USD' });
+    await createAccount(USER_A, { name: 'Card USD', currency: 'USD' });
 
     const outcome = await run(
       'add_exchange',
       {
-        from_account: 'Freedom Bank',
+        from_account: 'Bank EUR',
         from_amount: '100',
         from_currency: 'EUR',
-        to_account: 'ByBit',
+        to_account: 'Card USD',
         to_currency: 'USD',
       },
       ctxA,
@@ -419,17 +419,17 @@ describe('add_exchange: курс, округление и подтвержден
   it('обмен всего остатка требует подтверждения', async () => {
     await setRates('2026-03-15', { USD: 1.08 });
     const eur = await createAccount(USER_A, {
-      name: 'Freedom Bank',
+      name: 'Bank EUR',
       currency: 'EUR',
       initialBalanceCents: 30_000,
     });
-    await createAccount(USER_A, { name: 'ByBit', currency: 'USD' });
+    await createAccount(USER_A, { name: 'Card USD', currency: 'USD' });
 
     const args = {
-      from_account: 'Freedom Bank',
+      from_account: 'Bank EUR',
       from_amount: '300',
       from_currency: 'EUR',
-      to_account: 'ByBit',
+      to_account: 'Card USD',
       to_currency: 'USD',
     };
 
@@ -480,19 +480,19 @@ describe('add_exchange: курс, округление и подтвержден
   it('несовпадение валюты счёта и запроса — отказ без записи', async () => {
     await setRates('2026-03-15', { USD: 1.08, KZT: 500 });
     const kzt = await createAccount(USER_A, {
-      name: 'Freedom Bank',
+      name: 'Bank KZT',
       currency: 'KZT',
       initialBalanceCents: 100_000,
     });
-    await createAccount(USER_A, { name: 'ByBit', currency: 'USD' });
+    await createAccount(USER_A, { name: 'Card USD', currency: 'USD' });
 
     const outcome = await run(
       'add_exchange',
       {
-        from_account: 'Freedom Bank',
+        from_account: 'Bank KZT',
         from_amount: '100',
         from_currency: 'EUR',
-        to_account: 'ByBit',
+        to_account: 'Card USD',
         to_currency: 'USD',
       },
       ctxA,
@@ -505,11 +505,11 @@ describe('add_exchange: курс, округление и подтвержден
 
   it('set_fx_rate сохраняет курс на сегодня и включает конвертацию', async () => {
     await createAccount(USER_A, {
-      name: 'Freedom Bank',
+      name: 'Bank EUR',
       currency: 'EUR',
       initialBalanceCents: 50_000,
     });
-    const usd = await createAccount(USER_A, { name: 'ByBit', currency: 'USD' });
+    const usd = await createAccount(USER_A, { name: 'Card USD', currency: 'USD' });
 
     const saved = await run('set_fx_rate', { code: 'USD', per_eur: '1.08' }, ctxA);
     expect(saved.ok).toBe(true);
@@ -518,10 +518,10 @@ describe('add_exchange: курс, округление и подтвержден
     const outcome = await run(
       'add_exchange',
       {
-        from_account: 'Freedom Bank',
+        from_account: 'Bank EUR',
         from_amount: '100',
         from_currency: 'EUR',
-        to_account: 'ByBit',
+        to_account: 'Card USD',
         to_currency: 'USD',
       },
       ctxA,
@@ -814,6 +814,7 @@ describe('set_account_balance', () => {
     expect(outcome.content).toContain('Savings');
     const data = outcome.data as Record<string, unknown>;
     expect(data.created).toBe(true);
+    expect(outcome.content).toContain(`[#${data.account_id}]`);
     expect(await balanceOf(USER_A, data.account_id as number)).toBe(90_000);
   });
 
@@ -1640,5 +1641,119 @@ describe('идентификаторы [#id] и защита от неодноз
     );
     expect(badId.ok).toBe(false);
     expect((await getLiability(USER_A, liab.id))?.paidMonths).toHaveLength(0);
+  });
+
+  it('очереди bank и investors выводятся с человеческими подписями без сырых ключей в get_liabilities и add_liability', async () => {
+    const bankAdd = await run(
+      'add_liability',
+      {
+        name: 'Кредит #1',
+        queue: 'bank',
+        amount: '5000',
+        monthly_payment: '200',
+        currency: 'EUR',
+      },
+      ctxA,
+    );
+    expect(bankAdd.ok).toBe(true);
+    expect(bankAdd.content).toContain('Банковские кредиты');
+    expect(bankAdd.content).not.toMatch(/\bbank\b/);
+
+    const invAdd = await run(
+      'add_liability',
+      {
+        name: 'Инвест-доля',
+        queue: 'investors',
+        amount: '10000',
+        currency: 'EUR',
+      },
+      ctxA,
+    );
+    expect(invAdd.ok).toBe(true);
+    expect(invAdd.content).toContain('Инвесторы');
+    expect(invAdd.content).not.toMatch(/\binvestors\b/);
+
+    const list = await run('get_liabilities', {}, ctxA);
+    expect(list.ok).toBe(true);
+    expect(list.content).toContain('Банковские кредиты:');
+    expect(list.content).toContain('Инвесторы:');
+    expect(list.content).not.toContain('bank:');
+    expect(list.content).not.toContain('investors:');
+  });
+
+  it('финансовые create-инструменты включают [#id] созданной записи в текстовый content', async () => {
+    await setRates('2026-03-15', { EUR: 1, USD: 1.1 });
+    await seedAccounts();
+
+    const accRes = await run(
+      'create_account',
+      { name: 'Card USD', currency: 'USD', initial_balance: '100' },
+      ctxA,
+    );
+    expect(accRes.ok, accRes.content).toBe(true);
+    const accId = (accRes.data as { account_id: number }).account_id;
+    expect(accRes.content).toContain(`[#${accId}]`);
+
+    const cashRes = await run(
+      'create_account',
+      { name: 'Wallet', currency: 'USD', initial_balance: '50' },
+      ctxA,
+    );
+    expect(cashRes.ok).toBe(true);
+
+    const expRes = await run(
+      'add_expense',
+      { amount: '10', currency: 'USD', account_name: 'Card USD', description: 'Тест' },
+      ctxA,
+    );
+    expect(expRes.ok).toBe(true);
+    expect(expRes.content).toContain(`[#${(expRes.data as { transaction_id: number }).transaction_id}]`);
+
+    const incRes = await run(
+      'add_income',
+      { amount: '20', currency: 'USD', account_name: 'Card USD' },
+      ctxA,
+    );
+    expect(incRes.ok).toBe(true);
+    expect(incRes.content).toContain(`[#${(incRes.data as { transaction_id: number }).transaction_id}]`);
+
+    const trRes = await run(
+      'add_transfer',
+      { amount: '5', from_account: 'Card USD', to_account: 'Wallet', currency: 'USD' },
+      ctxA,
+    );
+    expect(trRes.ok).toBe(true);
+    expect(trRes.content).toContain(`[#${(trRes.data as { transaction_id: number }).transaction_id}]`);
+
+    const exRes = await run(
+      'add_exchange',
+      {
+        from_account: 'Card USD',
+        from_amount: '10',
+        from_currency: 'USD',
+        to_account: 'Main',
+        to_amount: '9',
+        to_currency: 'EUR',
+      },
+      ctxA,
+    );
+    expect(exRes.ok).toBe(true);
+    expect(exRes.content).toContain(`[#${(exRes.data as { transaction_id: number }).transaction_id}]`);
+
+    const budgetRes = await run(
+      'set_budget',
+      { category_name: 'Еда', limit_amount_eur: '300', month: '2026-03' },
+      ctxA,
+    );
+    expect(budgetRes.ok).toBe(true);
+    expect(budgetRes.content).toContain(`[#${(budgetRes.data as { budget_id: number }).budget_id}]`);
+
+    const liabRes = await run(
+      'add_liability',
+      { name: 'Service Pro', queue: 'subscription', monthly_payment: '12', currency: 'USD' },
+      ctxA,
+    );
+    expect(liabRes.ok).toBe(true);
+    expect(liabRes.content).toContain(`[#${(liabRes.data as { liability_id: number }).liability_id}]`);
   });
 });

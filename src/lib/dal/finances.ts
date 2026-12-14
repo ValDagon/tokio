@@ -2247,6 +2247,86 @@ export interface LiabilityInput {
   rates?: RateTable;
 }
 
+export interface LiabilityQueueMeta {
+  readonly key: string;
+  readonly label: string;
+  readonly debtTitle?: string;
+  readonly isDebt: boolean;
+  readonly debtRank: number;
+  readonly listRank: number;
+}
+
+/**
+ * Единый реестр очередей обязательств: ключи, порядок и метки для тулз и `/debts`.
+ */
+export const LIABILITY_QUEUE_DEFS: readonly LiabilityQueueMeta[] = [
+  { key: 'subscription', label: 'Подписки', isDebt: false, debtRank: 6, listRank: 0 },
+  { key: 'service', label: 'Услуги', isDebt: false, debtRank: 5, listRank: 1 },
+  {
+    key: 'bank',
+    label: 'Банковские кредиты',
+    debtTitle: '🏦 <b>Банковские кредиты:</b>',
+    isDebt: true,
+    debtRank: 0,
+    listRank: 2,
+  },
+  {
+    key: 'queue_1',
+    label: 'Очередь 1',
+    debtTitle: '🔴 <b>1-я очередь:</b>',
+    isDebt: true,
+    debtRank: 1,
+    listRank: 3,
+  },
+  {
+    key: 'queue_2',
+    label: 'Очередь 2',
+    debtTitle: '🟡 <b>2-я очередь:</b>',
+    isDebt: true,
+    debtRank: 2,
+    listRank: 4,
+  },
+  {
+    key: 'queue_3',
+    label: 'Очередь 3',
+    debtTitle: '⚪️ <b>3-я очередь:</b>',
+    isDebt: true,
+    debtRank: 3,
+    listRank: 5,
+  },
+  { key: 'queue_4', label: 'Очередь 4', isDebt: false, debtRank: 7, listRank: 6 },
+  {
+    key: 'investors',
+    label: 'Инвесторы',
+    debtTitle: '💼 <b>Инвесторы:</b>',
+    isDebt: true,
+    debtRank: 4,
+    listRank: 7,
+  },
+];
+
+export const VALID_LIABILITY_QUEUES: readonly string[] = LIABILITY_QUEUE_DEFS.map((d) => d.key);
+
+export const LIABILITY_QUEUE_ORDER_LIST: readonly string[] = [...LIABILITY_QUEUE_DEFS]
+  .sort((a, b) => a.listRank - b.listRank)
+  .map((d) => d.key);
+
+export const LIABILITY_QUEUE_LABELS: Readonly<Record<string, string>> = Object.fromEntries(
+  LIABILITY_QUEUE_DEFS.map((d) => [d.key, d.label]),
+);
+
+export const LIABILITY_DEBT_QUEUE_RANK: Readonly<Record<string, number>> = Object.fromEntries(
+  LIABILITY_QUEUE_DEFS.map((d) => [d.key, d.debtRank]),
+);
+
+export const LIABILITY_DEBT_QUEUES: ReadonlySet<string> = new Set(
+  LIABILITY_QUEUE_DEFS.filter((d) => d.isDebt).map((d) => d.key),
+);
+
+export const LIABILITY_DEBT_TITLES: Readonly<Record<string, string>> = Object.fromEntries(
+  LIABILITY_QUEUE_DEFS.flatMap((d) => (d.debtTitle ? [[d.key, d.debtTitle] as const] : [])),
+);
+
 /**
  * Регулярные платежи (upstream-очереди `subscription`/`service`) — вне
  * `LiabilityQueue`, но DAL их понимает: остаток у них не уменьшается.

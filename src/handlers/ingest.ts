@@ -25,6 +25,7 @@ import {
   type InsufficientFundsError,
 } from '../lib/dal/finances.js';
 import { createNote, deleteNote, getNote, updateNote } from '../lib/dal/notes.js';
+import { recordTurnJournal } from '../lib/dal/inbox.js';
 import { createTask, isFixedDateEventTitle } from '../lib/dal/tasks.js';
 import {
   kvDelete,
@@ -265,7 +266,34 @@ export function isFinanceMoveInstruction(text: string, accountNames: readonly st
   });
 }
 
-/** Список счетов одной строкой на каждый счёт: «Freedom Bank (EUR)». */
+/** Записывает ход без `runAgent` (или с его fallback) в журнал `messages`. */
+async function journalIngestTurn(params: {
+  userId: number;
+  userText: string;
+  replyText: string;
+  source: string;
+  threadId?: number | null;
+  kind?: string;
+}): Promise<void> {
+  const tid =
+    typeof params.threadId === 'number' && Number.isInteger(params.threadId) && params.threadId > 0
+      ? params.threadId
+      : undefined;
+  const baseMeta: Record<string, unknown> = {
+    source: params.source,
+    ...(params.kind ? { kind: params.kind } : {}),
+    ...(tid !== undefined ? { threadId: tid } : {}),
+  };
+  await recordTurnJournal({
+    userId: params.userId,
+    userText: params.userText,
+    replyText: params.replyText,
+    userMeta: baseMeta,
+    replyMeta: baseMeta,
+  });
+}
+
+/** Список счетов одной строкой на каждый счёт: «Main Card (EUR)». */
 function accountHints(accounts: readonly AccountRow[]): string {
   return accounts
     .map((account) => `• ${escapeAmpLtGt(account.name)} (${account.currency})`)
@@ -344,6 +372,9 @@ async function tryAgentAutonomousStep(
   const effectiveThreadId = normalizeTopicThreadId(
     threadId === undefined ? currentReplyThreadId() : threadId,
   );
+  const agentQuery = userText.replace(/^\/(?:ask|agent|агент)\s*/i, '').trim();
+  const fullQuery = formatAgentQueryWithReply(agentQuery, replyContext);
+
   const spend = await checkSpendLimit(userId);
   if (!spend.allowed) {
     if (talkMode) {
@@ -355,6 +386,13 @@ async function tryAgentAutonomousStep(
         ...(prefixQuote ? { isHtml: true } : {}),
         ...(threadId !== undefined ? { threadId: effectiveThreadId } : {}),
       });
+      await journalIngestTurn({
+        userId,
+        userText: fullQuery,
+        replyText: msg,
+        source: 'talk',
+        threadId: effectiveThreadId,
+      });
       return true;
     }
     return false;
@@ -364,8 +402,6 @@ async function tryAgentAutonomousStep(
     talkMode ||
     isAgentTrigger(userText) ||
     (Boolean(replyContext) && !parseFinancialIntent(userText));
-  const agentQuery = userText.replace(/^\/(?:ask|agent|агент)\s*/i, '').trim();
-  const fullQuery = formatAgentQueryWithReply(agentQuery, replyContext);
   const userPrefs = await loadUserPrefs(userId).catch((): UserPrefs => ({}));
   const topicRole = resolveTopicRole(userPrefs, effectiveThreadId);
   const topicProfile = topicRole ? resolveTopicProfile(topicRole) : null;
@@ -421,6 +457,13 @@ async function tryAgentAutonomousStep(
         ...(prefixQuote ? { isHtml: true } : {}),
         ...(threadId !== undefined ? { threadId: effectiveThreadId } : {}),
       });
+      await journalIngestTurn({
+        userId,
+        userText: fullQuery,
+        replyText: msg,
+        source: 'talk',
+        threadId: effectiveThreadId,
+      });
       return true;
     }
     throw error;
@@ -437,6 +480,13 @@ async function tryAgentAutonomousStep(
         const user = await getUser(userId);
         const locale = normalizeLocale(user?.language, getOverlay().manifest.defaultLocale);
         const msg = t(locale, 'talk.fallbackError');
+        await journalIngestTurn({
+          userId,
+          userText: fullQuery,
+          replyText: msg,
+          source: 'talk',
+          threadId: effectiveThreadId,
+        });
         if (deferReplyNotice(chatId, msg, effectiveThreadId)) return true;
         if (await progress.fail(msg)) return true;
         await safeAnswer(chatId, prefixQuote ? `${prefixQuote}${escapeAmpLtGt(msg)}` : msg, {
@@ -456,6 +506,13 @@ async function tryAgentAutonomousStep(
         : LLM_ERROR_TEXT;
 
       if (isQuestion) {
+        await journalIngestTurn({
+          userId,
+          userText: fullQuery,
+          replyText: outageText,
+          source: 'outage',
+          threadId: effectiveThreadId,
+        });
         // Заглушка не встаёт рядом с настоящим ответом: пока ход открыт, она
         // откладывается до его конца, а индикатор просто исчезает.
         if (deferReplyNotice(chatId, outageText, effectiveThreadId)) return true;
@@ -504,6 +561,13 @@ async function tryAgentAutonomousStep(
         ...(prefixQuote ? { isHtml: true } : {}),
         ...(threadId !== undefined ? { threadId: effectiveThreadId } : {}),
       });
+      await journalIngestTurn({
+        userId,
+        userText: fullQuery,
+        replyText: msg,
+        source: 'talk',
+        threadId: effectiveThreadId,
+      });
       return true;
     }
 
@@ -535,6 +599,11 @@ async function handleDiaryPrefixMessage(
   body: string,
 ): Promise<void> {
   const { userId, chatId, prefixQuote } = ctx;
+  const threadId = normalizeTopicThreadId(
+    ctx.threadId === undefined ? currentReplyThreadId() : ctx.threadId,
+  );
+  const source = ctx.source ?? 'text';
+  const journalUserText = ctx.text.trim();
   const user = await getUser(userId);
   const locale = normalizeLocale(user?.language, getOverlay().manifest.defaultLocale);
   const appBtn = buildOpenAppButton('diary', undefined, locale);
@@ -550,6 +619,14 @@ async function handleDiaryPrefixMessage(
         replyMarkup,
         isHtml: true,
       });
+      await journalIngestTurn({
+        userId,
+        userText: journalUserText,
+        replyText: existing,
+        source,
+        threadId,
+        kind: 'diary',
+      });
     } else {
       const hint = t(locale, 'diary.emptyToday');
       await safeAnswer(
@@ -560,6 +637,14 @@ async function handleDiaryPrefixMessage(
           ...(prefixQuote ? { isHtml: true } : {}),
         },
       );
+      await journalIngestTurn({
+        userId,
+        userText: journalUserText,
+        replyText: hint,
+        source,
+        threadId,
+        kind: 'diary',
+      });
     }
     return;
   }
@@ -618,6 +703,14 @@ async function handleDiaryPrefixMessage(
     replyMarkup,
     isHtml: true,
   });
+  await journalIngestTurn({
+    userId,
+    userText: journalUserText,
+    replyText: msgBody,
+    source,
+    threadId,
+    kind: 'diary',
+  });
 }
 
 export async function smartIngest(ctx: IngestContext): Promise<void> {
@@ -627,6 +720,8 @@ export async function smartIngest(ctx: IngestContext): Promise<void> {
   );
   const userText = text.trim();
   if (!userText) return;
+  const source = ctx.source ?? 'text';
+  const ingestUserText = replyContext ? formatAgentQueryWithReply(userText, replyContext) : userText;
 
   // 0. Детерминированный перехват личного дневника (текст и голос).
   if (!forwarded) {
@@ -652,6 +747,7 @@ export async function smartIngest(ctx: IngestContext): Promise<void> {
         ...(prefixQuote ? { isHtml: true } : {}),
         ...(ctx.threadId !== undefined ? { threadId } : {}),
       });
+      await journalIngestTurn({ userId, userText: ingestUserText, replyText: msg, source, threadId, kind: 'talk' });
       return;
     }
     if (!talkActive && matchTalkModeEnter(userText)) {
@@ -664,6 +760,7 @@ export async function smartIngest(ctx: IngestContext): Promise<void> {
         ...(prefixQuote ? { isHtml: true } : {}),
         ...(ctx.threadId !== undefined ? { threadId } : {}),
       });
+      await journalIngestTurn({ userId, userText: ingestUserText, replyText: msg, source, threadId, kind: 'talk' });
       return;
     }
     if (talkActive) {
@@ -722,6 +819,14 @@ export async function smartIngest(ctx: IngestContext): Promise<void> {
             replyMarkup,
             isHtml: true,
           });
+          await journalIngestTurn({
+            userId,
+            userText: ingestUserText,
+            replyText: finRes.replyText,
+            source,
+            threadId,
+            kind: 'finance',
+          });
           return;
         }
       } catch (err) {
@@ -731,6 +836,14 @@ export async function smartIngest(ctx: IngestContext): Promise<void> {
           await safeAnswer(chatId, prefixQuote ? `${prefixQuote}${refusal}` : refusal, {
             replyMarkup: getMainKeyboard(),
             isHtml: true,
+          });
+          await journalIngestTurn({
+            userId,
+            userText: ingestUserText,
+            replyText: refusal,
+            source,
+            threadId,
+            kind: 'finance_refusal',
           });
           return;
         }
@@ -770,7 +883,7 @@ export async function smartIngest(ctx: IngestContext): Promise<void> {
       const reply =
         '⚠️ <b>Денежную операцию не выполнил:</b> не хватает данных — откуда, куда и сколько.\n\n' +
         (hints ? `${hints}\n\n` : '') +
-        'Скажи одной строкой, например: «переведи 50 EUR со счёта Freedom Bank на ByBit» — ' +
+        'Скажи одной строкой, например: «переведи 50 EUR со счёта Card EUR на Card USD» — ' +
         'посчитаю по курсу на сегодня.\n' +
         '<i>Текст сохранил в инбокс, чтобы не потерялся.</i>';
 
@@ -779,6 +892,14 @@ export async function smartIngest(ctx: IngestContext): Promise<void> {
           inline_keyboard: [[{ text: '🗑️ Отменить', callback_data: `undo_note:${note.id}` }]],
         },
         isHtml: true,
+      });
+      await journalIngestTurn({
+        userId,
+        userText: ingestUserText,
+        replyText: reply,
+        source,
+        threadId,
+        kind: 'finance_incomplete',
       });
       return;
     }
@@ -804,6 +925,14 @@ export async function smartIngest(ctx: IngestContext): Promise<void> {
         ],
       },
       isHtml: true,
+    });
+    await journalIngestTurn({
+      userId,
+      userText: ingestUserText,
+      replyText: reply,
+      source,
+      threadId,
+      kind: 'spend_limit',
     });
     return;
   }
@@ -859,6 +988,14 @@ export async function smartIngest(ctx: IngestContext): Promise<void> {
       replyMarkup: buildUndoWithAppKeyboard(`undo_task:${task.id}`, `task_${task.id}`),
       isHtml: true,
     });
+    await journalIngestTurn({
+      userId,
+      userText: ingestUserText,
+      replyText: taskReply,
+      source,
+      threadId,
+      kind: forwarded ? 'forwarded_task' : 'task',
+    });
     return;
   }
 
@@ -896,6 +1033,14 @@ export async function smartIngest(ctx: IngestContext): Promise<void> {
   await safeAnswer(chatId, reply, {
     replyMarkup: buildUndoWithAppKeyboard(`undo_note:${note.id}`, `note_${note.id}`),
     isHtml: true,
+  });
+  await journalIngestTurn({
+    userId,
+    userText: ingestUserText,
+    replyText: noteReply,
+    source,
+    threadId,
+    kind: forwarded ? 'forwarded_note' : 'note',
   });
 }
 
@@ -1220,13 +1365,22 @@ async function runVoicePipeline(params: VoicePipelineParams): Promise<void> {
       journalReason,
       previous: recoveryNote ?? null,
     });
-    await safeAnswer(chatId, `${VOICE_FAILURE_REPLY[reason]}${VOICE_RECOVERY_HINT}`, {
+    const reply = `${VOICE_FAILURE_REPLY[reason]}${VOICE_RECOVERY_HINT}`;
+    await safeAnswer(chatId, reply, {
       replyMarkup: {
         inline_keyboard: [
           [{ text: '🔁 Повторить', callback_data: `retry_voice:${note.id}` }],
         ],
       },
       isHtml: true,
+    });
+    await journalIngestTurn({
+      userId,
+      userText: '[Голосовое сообщение]',
+      replyText: reply,
+      source: 'voice',
+      threadId,
+      kind: 'voice_recovery',
     });
   };
 
@@ -1236,7 +1390,16 @@ async function runVoicePipeline(params: VoicePipelineParams): Promise<void> {
   if (!spend.allowed) {
     const user = await getUser(userId);
     const locale = user?.language ?? 'ru';
-    await safeAnswer(chatId, spendLimitExceededMessage(locale), { replyMarkup: getMainKeyboard(locale) });
+    const reply = spendLimitExceededMessage(locale);
+    await safeAnswer(chatId, reply, { replyMarkup: getMainKeyboard(locale) });
+    await journalIngestTurn({
+      userId,
+      userText: '[Голосовое сообщение]',
+      replyText: reply,
+      source: 'voice',
+      threadId,
+      kind: 'spend_limit',
+    });
     return;
   }
 
@@ -1449,14 +1612,20 @@ export async function handleDocumentMessage(
     },
   });
 
-  await safeAnswer(
-    chatId,
+  const reply =
     `📎 <b>Документ сохранён в инбокс:</b>\n` +
-      `• ${escapeAmpLtGt(fileName)} (${escapeAmpLtGt(typeLabel)})\n\n` +
-      `<i>PDF, архивы и книги я не читаю: разбирать их нечем. ` +
-      `Если внутри счёт или остаток на карте — пришлите скриншотом.</i>`,
-    { replyMarkup: getMainKeyboard(), isHtml: true },
-  );
+    `• ${escapeAmpLtGt(fileName)} (${escapeAmpLtGt(typeLabel)})\n\n` +
+    `<i>PDF, архивы и книги я не читаю: разбирать их нечем. ` +
+    `Если внутри счёт или остаток на карте — пришлите скриншотом.</i>`;
+  await safeAnswer(chatId, reply, { replyMarkup: getMainKeyboard(), isHtml: true });
+  await journalIngestTurn({
+    userId,
+    userText: noteText,
+    replyText: reply,
+    source: 'document',
+    threadId: options.threadId,
+    kind: 'document_unsupported',
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -2668,6 +2837,15 @@ async function sendPendingBalancePrompt(params: {
     replyMarkup,
     isHtml: true,
   });
+  if (!params.isPartialPending) {
+    await journalIngestTurn({
+      userId: params.userId,
+      userText: formatVisionAgentContext(params.result, params.cleanCaption),
+      replyText: noteText,
+      source: params.sourceType,
+      kind: 'balance_pending',
+    });
+  }
 }
 
 export interface BalanceChoiceResult {
@@ -3035,6 +3213,8 @@ async function runPhotoPipeline(params: PhotoPipelineParams): Promise<void> {
   let captionWriteFailure: Record<string, unknown> | undefined;
   let captionNotice = '';
 
+  const photoRawUserText = cleanCaption ? `[Фото]\nПодпись: ${cleanCaption}` : '[Фото]';
+
   // 1. Если есть прямая подпись (не пересылка) — быстрая проверка финансового fast-path.
   //    На повторе и при пересылке этот шаг пропускается: деньги из подписи не проводятся.
   if (!replay && cleanCaption && !forwarded) {
@@ -3062,13 +3242,30 @@ async function runPhotoPipeline(params: PhotoPipelineParams): Promise<void> {
             replyMarkup,
             isHtml: true,
           });
+          await journalIngestTurn({
+            userId,
+            userText: photoRawUserText,
+            replyText: finRes.replyText,
+            source: sourceType,
+            threadId,
+            kind: 'finance',
+          });
           return;
         }
       } catch (err) {
         if (isInsufficientFundsError(err)) {
-          await safeAnswer(chatId, formatDebitRefusal(err, refusalLabel(finIntent.action)), {
+          const refusal = formatDebitRefusal(err, refusalLabel(finIntent.action));
+          await safeAnswer(chatId, refusal, {
             replyMarkup: getMainKeyboard(),
             isHtml: true,
+          });
+          await journalIngestTurn({
+            userId,
+            userText: photoRawUserText,
+            replyText: refusal,
+            source: sourceType,
+            threadId,
+            kind: 'finance_refusal',
           });
           return;
         }
@@ -3139,18 +3336,23 @@ async function runPhotoPipeline(params: PhotoPipelineParams): Promise<void> {
       ? `\n\n<i>${escapeAmpLtGt(truncate(cleanCaption, 200))}</i>`
       : '';
 
-    await safeAnswer(
-      chatId,
-      `${captionNotice}${PHOTO_FAILURE_REPLY[reason]}${reported}${captionLine}${PHOTO_RECOVERY_HINT}`,
-      {
-        replyMarkup: {
-          inline_keyboard: [
-            [{ text: '🔁 Повторить', callback_data: `retry_photo:${note.id}` }],
-          ],
-        },
-        isHtml: true,
+    const failReply = `${captionNotice}${PHOTO_FAILURE_REPLY[reason]}${reported}${captionLine}${PHOTO_RECOVERY_HINT}`;
+    await safeAnswer(chatId, failReply, {
+      replyMarkup: {
+        inline_keyboard: [
+          [{ text: '🔁 Повторить', callback_data: `retry_photo:${note.id}` }],
+        ],
       },
-    );
+      isHtml: true,
+    });
+    await journalIngestTurn({
+      userId,
+      userText: photoRawUserText,
+      replyText: failReply,
+      source: sourceType,
+      threadId,
+      kind: 'photo_recovery',
+    });
   };
 
   signalChatAction(chatId, 'typing');
@@ -3166,16 +3368,21 @@ async function runPhotoPipeline(params: PhotoPipelineParams): Promise<void> {
       fileId: photoFileId,
       metadata: { caption: cleanCaption, type: 'photo_raw', spend_limit_exceeded: true },
     });
-    await safeAnswer(
-      chatId,
-      `📸 <b>Фото сохранено в инбокс без AI-распознавания.</b>\n\n${spendLimitExceededMessage(user?.language)}`,
-      {
-        replyMarkup: {
-          inline_keyboard: [[{ text: '🗑️ Отменить', callback_data: `undo_note:${note.id}` }]],
-        },
-        isHtml: true,
+    const spendReply = `📸 <b>Фото сохранено в инбокс без AI-распознавания.</b>\n\n${spendLimitExceededMessage(user?.language)}`;
+    await safeAnswer(chatId, spendReply, {
+      replyMarkup: {
+        inline_keyboard: [[{ text: '🗑️ Отменить', callback_data: `undo_note:${note.id}` }]],
       },
-    );
+      isHtml: true,
+    });
+    await journalIngestTurn({
+      userId,
+      userText: photoRawUserText,
+      replyText: spendReply,
+      source: sourceType,
+      threadId,
+      kind: 'spend_limit',
+    });
     return;
   }
 
@@ -3214,6 +3421,8 @@ async function runPhotoPipeline(params: PhotoPipelineParams): Promise<void> {
     );
     return;
   }
+
+  const visionUserText = formatVisionAgentContext(result, cleanCaption);
 
   // 2.5. Агентный шаг с полным контекстом Vision + подписью (если подпись не является
   //      короткой финансовой меткой к чеку/балансу/счёту).
@@ -3296,8 +3505,17 @@ async function runPhotoPipeline(params: PhotoPipelineParams): Promise<void> {
       sourceType,
       previous: recoveryNote ?? null,
     });
-    await safeAnswer(chatId, `${captionNotice}${BALANCE_REJECTED_TEXT}`, {
+    const rejectedReply = `${captionNotice}${BALANCE_REJECTED_TEXT}`;
+    await safeAnswer(chatId, rejectedReply, {
       replyMarkup: getMainKeyboard(),
+    });
+    await journalIngestTurn({
+      userId,
+      userText: visionUserText,
+      replyText: rejectedReply,
+      source: sourceType,
+      threadId,
+      kind: 'balance_rejected',
     });
     return;
   }
@@ -3327,6 +3545,14 @@ async function runPhotoPipeline(params: PhotoPipelineParams): Promise<void> {
       await safeAnswer(chatId, appliedText, {
         replyMarkup: getMainKeyboard(),
         isHtml: true,
+      });
+      await journalIngestTurn({
+        userId,
+        userText: visionUserText,
+        replyText: appliedText,
+        source: sourceType,
+        threadId,
+        kind: 'balance',
       });
       if (recoveryNote) {
         await markFailureRecovered(userId, {
@@ -3364,11 +3590,27 @@ async function runPhotoPipeline(params: PhotoPipelineParams): Promise<void> {
 
     if (outcome.status === 'duplicate') {
       await safeAnswer(chatId, BALANCE_DUPLICATE_TEXT, { replyMarkup: getMainKeyboard() });
+      await journalIngestTurn({
+        userId,
+        userText: visionUserText,
+        replyText: BALANCE_DUPLICATE_TEXT,
+        source: sourceType,
+        threadId,
+        kind: 'balance_duplicate',
+      });
       return;
     }
 
     if (outcome.status === 'stale') {
       await safeAnswer(chatId, BALANCE_STALE_TEXT, { replyMarkup: getMainKeyboard() });
+      await journalIngestTurn({
+        userId,
+        userText: visionUserText,
+        replyText: BALANCE_STALE_TEXT,
+        source: sourceType,
+        threadId,
+        kind: 'balance_stale',
+      });
       return;
     }
 
@@ -3441,17 +3683,31 @@ async function runPhotoPipeline(params: PhotoPipelineParams): Promise<void> {
 
       if (outcome.status === 'duplicate') {
         await safeAnswer(chatId, INVOICE_DUPLICATE_TEXT, { replyMarkup: getMainKeyboard() });
+        await journalIngestTurn({
+          userId,
+          userText: visionUserText,
+          replyText: INVOICE_DUPLICATE_TEXT,
+          source: sourceType,
+          threadId,
+          kind: 'invoice_duplicate',
+        });
         return;
       }
 
-      await safeAnswer(
-        chatId,
+      const invoiceReply =
         `${captionNotice}✅ <b>Счёт добавлен в обязательства:</b>\n` +
-          `• ${escapeAmpLtGt(outcome.name)}\n` +
-          `• Сумма: <b>${formatCentsWithSuffix(outcome.amountCents, outcome.currency)}</b>\n` +
-          `• Оплатить до: ${outcome.dueDate}`,
-        { replyMarkup: getMainKeyboard(), isHtml: true },
-      );
+        `• ${escapeAmpLtGt(outcome.name)}\n` +
+        `• Сумма: <b>${formatCentsWithSuffix(outcome.amountCents, outcome.currency)}</b>\n` +
+        `• Оплатить до: ${outcome.dueDate}`;
+      await safeAnswer(chatId, invoiceReply, { replyMarkup: getMainKeyboard(), isHtml: true });
+      await journalIngestTurn({
+        userId,
+        userText: visionUserText,
+        replyText: invoiceReply,
+        source: sourceType,
+        threadId,
+        kind: 'invoice',
+      });
       return;
     }
   }
@@ -3499,6 +3755,14 @@ async function runPhotoPipeline(params: PhotoPipelineParams): Promise<void> {
           await safeAnswer(chatId, reply, {
             replyMarkup: buildUndoWithAppKeyboard(`undo_tx:${finRes.transactionId}`, 'finances'),
             isHtml: true,
+          });
+          await journalIngestTurn({
+            userId,
+            userText: visionUserText,
+            replyText: reply,
+            source: sourceType,
+            threadId,
+            kind: 'receipt',
           });
           return;
         } catch (err) {
@@ -3615,12 +3879,21 @@ async function runPhotoPipeline(params: PhotoPipelineParams): Promise<void> {
         ? '🎯 <b>Задача со скриншота создана:</b>'
         : `🎯 <b>Созданы задачи со скриншота (${createdTasks.length}):</b>`;
 
-    await safeAnswer(chatId, `${captionNotice}${header}\n${taskLines.join('\n')}`, {
+    const tasksReply = `${captionNotice}${header}\n${taskLines.join('\n')}`;
+    await safeAnswer(chatId, tasksReply, {
       replyMarkup: buildUndoWithAppKeyboard(
         `undo_task:${createdTasks[0]!.id}`,
         createdTasks.length === 1 ? `task_${createdTasks[0]!.id}` : 'tasks',
       ),
       isHtml: true,
+    });
+    await journalIngestTurn({
+      userId,
+      userText: visionUserText,
+      replyText: tasksReply,
+      source: sourceType,
+      threadId,
+      kind: 'vision_tasks',
     });
     await finalizeRecovery();
     return;
@@ -3651,6 +3924,14 @@ async function runPhotoPipeline(params: PhotoPipelineParams): Promise<void> {
   await safeAnswer(chatId, summary, {
     replyMarkup: buildUndoWithAppKeyboard(`undo_note:${note.id}`, `note_${note.id}`),
     isHtml: true,
+  });
+  await journalIngestTurn({
+    userId,
+    userText: visionUserText,
+    replyText: summary,
+    source: sourceType,
+    threadId,
+    kind: 'vision_note',
   });
 
   // Результат уже сохранён: только теперь аварийная заглушка уходит в корзину.

@@ -47,6 +47,7 @@ import {
   type TurnTracePatch,
 } from '../dal/misc.js';
 import { listTasks } from '../dal/tasks.js';
+import { recordTurnJournal } from '../dal/inbox.js';
 import { getUser } from '../dal/users.js';
 import { listActiveSkills, recordFailure, recordSkillRun, type FailureReason } from '../evolution.js';
 import { splitDirectives } from '../learning.js';
@@ -55,13 +56,14 @@ import { normalizeLocale, t, type LocaleCode } from '../i18n.js';
 import { getOverlay } from '../overlay.js';
 import { loadUserPrefs, type UserPrefs } from '../prefs.js';
 import {
+  GENERAL_TOOL_SURFACE,
   LOAD_TOOL_DOMAIN_NAME,
   createTopicThreadStore,
   normalizeTopicThreadId,
   resolveTopicProfile,
   resolveTopicRole,
+  type ToolSurfaceProfile,
   type TopicRole,
-  type TopicRuntimeProfile,
 } from '../topics.js';
 export { LOAD_TOOL_DOMAIN_NAME };
 import { dateKey, truncate } from '../utils.js';
@@ -100,6 +102,7 @@ import {
   toProviderMessages,
   toolCallsMeta,
   toolCallsOf,
+  toolResultOf,
   type ThreadToolCall,
 } from './sanitize.js';
 import { TOOL_GROUPS, registerAllTools, type ToolDomain } from './tools/index.js';
@@ -310,6 +313,8 @@ export interface RunAgentOptions {
   threadId?: number | null;
   /** Профильная роль ветки (если уже определена вызывающим хендлером). */
   topicRole?: TopicRole | null;
+  /** Пропустить запись реплик этого прогона в журнал `messages` (например, системный `/triage`). */
+  skipJournal?: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -985,15 +990,17 @@ function assertUserId(userId: number): number {
 const TOPIC_DOMAIN_HINTS: Readonly<Record<ToolDomain, string>> = {
   tasks: 'задачи и напоминания',
   notes: 'заметки и инбокс',
-  diary: 'дневник и рефлексия',
+  diary: 'дневник и запись рефлексии',
   triage: 'разбор и приоритизация задач',
-  finance: 'счета, траты, доходы, переводы, обмены, бюджет, обязательства, транзакции',
+  finance:
+    'счета (создание, изменение, удаление, установка баланса), траты, доходы, переводы, обмены, курсы валют, бюджет, анализ трат, обязательства (добавить, изменить, удалить, привязать), отмена и сброс операций',
   medications: 'аптечка и приём лекарств',
   runway: 'прогноз финансового запаса',
   trash: 'корзина и восстановление',
   system_docs: 'документация системы',
-  reasoning: 'сводка жизни, правила, скиллы, журнал',
-  config: 'настройки, рутины, пресеты, персоны, категории',
+  reasoning: 'сводка жизни, редактирование директив, черновик скилла, журнал ходов',
+  config:
+    'настройки бота, рутины, пресеты, правила, персоны, активация скиллов, категории, документация, бэклог, сброс сессии',
 };
 
 function toProviderToolSpec(tool: Tool): ProviderToolSpec {
@@ -1026,16 +1033,16 @@ export interface TopicToolSurface {
 }
 
 /**
- * Формирует стабильный базовый срез тулз для профильной ветки Forum Topics
+ * Формирует стабильный базовый срез тулз для ветки или General
  * (строго в каноническом порядке `allowedTools` / `agentTools`) и карту
  * скрытых доменов для ленивой догрузки через `load_tool_domain`.
  */
 export function buildTopicToolSurface(
   allowedTools: readonly Tool[],
-  topicProfile: TopicRuntimeProfile,
+  profile: ToolSurfaceProfile,
 ): TopicToolSurface {
-  const initialNames = new Set<string>(topicProfile.extraToolNames ?? []);
-  for (const domain of topicProfile.toolDomains) {
+  const initialNames = new Set<string>(profile.extraToolNames ?? []);
+  for (const domain of profile.toolDomains) {
     const group = TOOL_GROUPS[domain as ToolDomain];
     if (!group) continue;
     for (const tool of group) initialNames.add(tool.name);
@@ -1062,21 +1069,80 @@ export function buildTopicToolSurface(
   };
 }
 
-function createLoadToolDomainTool(
+/**
+ * Извлекает домены, успешно подключённые через `load_tool_domain` в живой
+ * истории треда, в хронологическом порядке первого успешного вызова.
+ * Неуспешные или неподтверждённые наблюдения пропускаются (fail-closed).
+ */
+export function extractLoadedDomainsFromThread(thread: readonly AgentMessage[]): ToolDomain[] {
+  const seen = new Set<ToolDomain>();
+  const result: ToolDomain[] = [];
+
+  for (let i = 0; i < thread.length; i += 1) {
+    const msg = thread[i]!;
+    if (msg.role !== 'assistant') continue;
+    const calls = toolCallsOf(msg);
+    if (calls.length === 0) continue;
+
+    const okByCallId = new Map<string, boolean>();
+    for (let j = i + 1; j < thread.length; j += 1) {
+      const obs = toolResultOf(thread[j]!);
+      if (!obs) break;
+      okByCallId.set(obs.id, obs.ok);
+    }
+
+    for (const call of calls) {
+      if (call.name !== LOAD_TOOL_DOMAIN_NAME) continue;
+      if (okByCallId.get(call.id) !== true) continue;
+      const domain = String(call.args?.domain ?? '').trim().toLowerCase() as ToolDomain;
+      if (!Object.hasOwn(TOOL_GROUPS, domain) || seen.has(domain)) continue;
+      seen.add(domain);
+      result.push(domain);
+    }
+  }
+
+  return result;
+}
+
+interface LoadToolDomainController {
+  tool: Tool;
+  activateDomain: (domain: ToolDomain) => Tool[];
+}
+
+function createLoadToolDomainController(
   surface: TopicToolSurface,
   tools: Tool[],
   toolSpecs: ProviderToolSpec[],
   readOnly: boolean,
-): Tool {
+): LoadToolDomainController {
   const loadedDomains = new Set<ToolDomain>();
   const domainSummary = surface.hiddenDomains
     .map((domain) => `${domain} (${TOPIC_DOMAIN_HINTS[domain]})`)
     .join('; ');
 
-  return {
+  const activateDomain = (domain: ToolDomain): Tool[] => {
+    if (!surface.hiddenByDomain.has(domain) || loadedDomains.has(domain)) {
+      return [];
+    }
+    loadedDomains.add(domain);
+    const existingNames = new Set(tools.map((t) => t.name));
+    const candidates = surface.hiddenByDomain.get(domain) ?? [];
+    const added: Tool[] = [];
+    for (const candidate of candidates) {
+      if (readOnly && candidate.effect.kind !== 'read') continue;
+      if (existingNames.has(candidate.name)) continue;
+      existingNames.add(candidate.name);
+      tools.push(candidate);
+      toolSpecs.push(toProviderToolSpec(candidate));
+      added.push(candidate);
+    }
+    return added;
+  };
+
+  const tool: Tool = {
     name: LOAD_TOOL_DOMAIN_NAME,
     description:
-      'Подключает инструменты другого раздела на текущий диалог, если запрос выходит за рамки текущей ветки. ' +
+      'Подключает дополнительные инструменты раздела на текущий диалог, если нужной функции нет в текущем списке. ' +
       'Сначала вызови эту функцию с нужным domain, затем сразу вызови открывшийся инструмент на следующем шаге. ' +
       'Никогда не упоминай это внутреннее имя в ответе пользователю.',
     effect: { kind: 'read' },
@@ -1115,19 +1181,7 @@ function createLoadToolDomainTool(
         };
       }
 
-      loadedDomains.add(domain);
-      const existingNames = new Set(tools.map((t) => t.name));
-      const candidates = surface.hiddenByDomain.get(domain) ?? [];
-      const added: Tool[] = [];
-      for (const candidate of candidates) {
-        if (readOnly && candidate.effect.kind !== 'read') continue;
-        if (existingNames.has(candidate.name)) continue;
-        existingNames.add(candidate.name);
-        tools.push(candidate);
-        toolSpecs.push(toProviderToolSpec(candidate));
-        added.push(candidate);
-      }
-
+      const added = activateDomain(domain);
       return {
         ok: true,
         content:
@@ -1138,6 +1192,8 @@ function createLoadToolDomainTool(
       };
     },
   };
+
+  return { tool, activateDomain };
 }
 
 /** Ответ, когда шаги кончились: отдаём последнее наблюдение/мысль, а не ошибку. */
@@ -1165,13 +1221,68 @@ function stepLimitReply(steps: readonly AgentStep[]): string {
  * строке «Успел собрать вот это», без перечня и без намёка на откат. Данные для
  * честного перечня уже лежат в `steps`, сети и модели здесь нет.
  */
+const SINGLE_WRITE_DEADLINE_LIMIT = 1000;
+const MULTI_WRITE_DEADLINE_LIMIT = 120;
+
+function truncateByWholeLines(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  const lines = text.split('\n');
+  const kept: string[] = [];
+  let length = 0;
+  const ellipsis = '\n…';
+  const budget = Math.max(1, maxChars - ellipsis.length);
+  for (const line of lines) {
+    const nextLen = kept.length === 0 ? line.length : length + 1 + line.length;
+    if (nextLen > budget) break;
+    kept.push(line);
+    length = nextLen;
+  }
+  if (kept.length === 0) {
+    return truncate(lines[0] ?? text, maxChars);
+  }
+  return `${kept.join('\n')}${ellipsis}`;
+}
+
+async function recordAgentJournal(params: {
+  userId: number;
+  skipJournal: boolean;
+  userText: string;
+  reply: string;
+  stopReason: AgentStopReason;
+  threadId: number | null;
+  stepsCount: number;
+}): Promise<void> {
+  if (
+    params.skipJournal ||
+    !params.userText ||
+    params.stopReason === 'llm_error' ||
+    params.stopReason === 'empty_reply'
+  ) {
+    return;
+  }
+  const baseMeta: Record<string, unknown> = {
+    source: 'agent',
+    ...(params.threadId !== null ? { threadId: params.threadId } : {}),
+  };
+  await recordTurnJournal({
+    userId: params.userId,
+    userText: params.userText,
+    replyText: params.reply,
+    userMeta: baseMeta,
+    replyMeta: {
+      ...baseMeta,
+      stopReason: params.stopReason,
+      ...(params.stepsCount > 0 ? { stepsCount: params.stepsCount } : {}),
+    },
+  });
+}
+
 function deadlineReply(
   steps: readonly AgentStep[],
   tools: readonly Tool[],
   locale?: LocaleCode | null,
 ): string {
   const base = t(locale, 'agent.deadline_base');
-  const tail = t(locale, 'agent.deadline_tail');
 
   const toolsByName = new Map(tools.map((tool) => [tool.name, tool]));
   const executed = steps.filter((step) => step.action !== null && step.ok === true);
@@ -1179,19 +1290,30 @@ function deadlineReply(
     const tool = step.action ? toolsByName.get(step.action.name) : undefined;
     return tool !== undefined && !isToolCallReadOnly(tool, step.action?.args ?? {});
   });
+  const tail = t(locale, writes.length > 0 ? 'agent.deadline_tail' : 'agent.deadline_read_tail');
 
   const parts: string[] = [base];
 
   if (writes.length > 0) {
-    const shown = writes
-      .slice(0, 3)
-      .map((step) => {
-        const fallback = step.action ? humanizeToolName(step.action.name, locale) : '';
-        return `• ${truncate((step.observation ?? fallback).trim(), 120)}`;
-      });
-    parts.push(`${t(locale, 'agent.deadline_done_header')}\n${shown.join('\n')}`);
-    if (writes.length > shown.length) {
-      parts.push(t(locale, 'agent.deadline_more', { count: writes.length - shown.length }));
+    if (writes.length === 1) {
+      const step = writes[0]!;
+      const fallback = step.action ? humanizeToolName(step.action.name, locale) : '';
+      const raw = (step.observation ?? fallback).trim();
+      const body = raw.includes('\n')
+        ? truncateByWholeLines(raw, SINGLE_WRITE_DEADLINE_LIMIT)
+        : `• ${truncate(raw, SINGLE_WRITE_DEADLINE_LIMIT)}`;
+      parts.push(`${t(locale, 'agent.deadline_done_header')}\n${body}`);
+    } else {
+      const shown = writes
+        .slice(0, 3)
+        .map((step) => {
+          const fallback = step.action ? humanizeToolName(step.action.name, locale) : '';
+          return `• ${truncate((step.observation ?? fallback).trim(), MULTI_WRITE_DEADLINE_LIMIT)}`;
+        });
+      parts.push(`${t(locale, 'agent.deadline_done_header')}\n${shown.join('\n')}`);
+      if (writes.length > shown.length) {
+        parts.push(t(locale, 'agent.deadline_more', { count: writes.length - shown.length }));
+      }
     }
 
     const effects = writes
@@ -1392,6 +1514,7 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
   const now = options.now ?? new Date();
   const chatFn = options.chatFn ?? defaultChat;
   const isBackground = options.background === true;
+  const skipJournal = isBackground || options.skipJournal === true;
   const effectiveThreadId = isBackground ? null : normalizeTopicThreadId(options.threadId);
   const store = isBackground
     ? null
@@ -1463,25 +1586,6 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
           (tool) => tool.effect.kind !== 'destroy' && !BACKGROUND_FORBIDDEN_TOOLS.has(tool.name),
         )
       : filteredByAccess;
-    const tools: Tool[] = [];
-    const toolSpecs: ProviderToolSpec[] = [];
-    let loadDomainTool: Tool | null = null;
-    if (options.tools === undefined && topicProfile !== null) {
-      const surface = buildTopicToolSurface(allowedTools, topicProfile);
-      tools.push(...surface.initialTools);
-      toolSpecs.push(...surface.initialTools.map(toProviderToolSpec));
-      if (surface.hiddenDomains.length > 0) {
-        loadDomainTool = createLoadToolDomainTool(surface, tools, toolSpecs, readOnly);
-        tools.push(loadDomainTool);
-        toolSpecs.push(toProviderToolSpec(loadDomainTool));
-      }
-    } else {
-      tools.push(...allowedTools);
-      toolSpecs.push(...allowedTools.map(toProviderToolSpec));
-    }
-    const allKnownTools: readonly Tool[] = loadDomainTool
-      ? [...allowedTools, loadDomainTool]
-      : allowedTools;
     const ctx: ToolContext = {
       userId,
       timezone: profile.timezone?.trim() || DEFAULT_TIMEZONE,
@@ -1577,11 +1681,14 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
       // Детерминированный отказ: право истекло, и «да» больше не разрешение.
       // Модель здесь не зовётся — иначе она восстановит вызов из треда сама.
       const reply = t(profile.locale, 'agent.confirm_expired');
-      const thread = sanitizeThread([
-        ...stored,
-        { role: 'user', content: text },
-        { role: 'assistant', content: reply },
-      ]);
+      const thread = sanitizeThread(
+        [
+          ...stored,
+          { role: 'user', content: text },
+          { role: 'assistant', content: reply },
+        ],
+        { compactOldToolResults: true },
+      );
       if (store) {
         try {
           await store.save(userId, thread);
@@ -1595,6 +1702,15 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
         clock(),
         effectiveThreadId,
       );
+      await recordAgentJournal({
+        userId,
+        skipJournal,
+        userText: text,
+        reply,
+        stopReason: 'step_limit',
+        threadId: effectiveThreadId,
+        stepsCount: 0,
+      });
       return {
         reply,
         mode: resolvedMode,
@@ -1604,6 +1720,33 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
         appliedSkillIds: [],
       };
     }
+
+    const tools: Tool[] = [];
+    const toolSpecs: ProviderToolSpec[] = [];
+    let loadDomainTool: Tool | null = null;
+    if (options.tools === undefined && !isBackground) {
+      const surfaceProfile: ToolSurfaceProfile = topicProfile ?? GENERAL_TOOL_SURFACE;
+      const surface = buildTopicToolSurface(allowedTools, surfaceProfile);
+      tools.push(...surface.initialTools);
+      toolSpecs.push(...surface.initialTools.map(toProviderToolSpec));
+      if (surface.hiddenDomains.length > 0) {
+        const controller = createLoadToolDomainController(surface, tools, toolSpecs, readOnly);
+        loadDomainTool = controller.tool;
+        tools.push(loadDomainTool);
+        toolSpecs.push(toProviderToolSpec(loadDomainTool));
+        if (!staleThread) {
+          for (const domain of extractLoadedDomainsFromThread(stored)) {
+            controller.activateDomain(domain);
+          }
+        }
+      }
+    } else {
+      tools.push(...allowedTools);
+      toolSpecs.push(...allowedTools.map(toProviderToolSpec));
+    }
+    const allKnownTools: readonly Tool[] = loadDomainTool
+      ? [...allowedTools, loadDomainTool]
+      : allowedTools;
 
     let working: AgentMessage[] = [...stored, { role: 'user', content: text }];
     const executiveOverload = evaluateExecutiveOverload({
@@ -1637,8 +1780,10 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
     let deadlineHit = false;
     /** Почему сработал дедлайн: бюджет до вызова модели или пропущенные инструменты. */
     let deadlineCause: TurnDeadlineCause | null = null;
-    /** Сколько длился самый долгий вызов модели в этом прогоне, мс. */
-    let slowestModelCallMs = 0;
+    /** Сколько длился самый долгий tool-шаг модели (thinking+tools), мс. */
+    let slowestToolCallMs = 0;
+    /** Сколько длился самый долгий чисто текстовый вызов модели, мс. */
+    let slowestTextCallMs = 0;
     /** Сколько вызовов модели ход уже сделал: у первого ограничения нет. */
     let modelCallsStarted = 0;
     /** Сколько ход уже идёт. */
@@ -1661,8 +1806,7 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
     /**
      * Есть ли смысл начинать ещё один вызов модели: он не должен вывести ход за
      * бюджет вместе с резервом на отправку. Ориентир — самый долгий вызов этого
-     * прогона, но не меньше `MODEL_CALL_FLOOR_MS`: вызов нельзя прервать, поэтому
-     * «пока было быстро» не гарантирует, что следующий не повиснет.
+     * типа (tool-шаг или текстовый), но не меньше `MODEL_CALL_FLOOR_MS`.
      *
      * Первый вызов — исключение: без него хода нет, а бюджет мог съесть не он,
      * а ожидание в очереди лока (`withUserLock`). Такой ход хотя бы попробует
@@ -1671,7 +1815,14 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
     const modelCallFitsBudget = (): boolean =>
       unlimited ||
       (modelCallsStarted === 0 && !pastDeadline()) ||
-      elapsedMs() + Math.max(slowestModelCallMs, MODEL_CALL_FLOOR_MS) + REPLY_RESERVE_MS <=
+      elapsedMs() +
+        Math.max(toolSpecs.length > 0 ? slowestToolCallMs : slowestTextCallMs, MODEL_CALL_FLOOR_MS) +
+        REPLY_RESERVE_MS <=
+        turnBudgetMs;
+    /** Запас для чисто текстового шага без tools (синтез / добор обрыва). */
+    const textCallFitsBudget = (): boolean =>
+      unlimited ||
+      elapsedMs() + Math.max(slowestTextCallMs, MODEL_CALL_FLOOR_MS) + REPLY_RESERVE_MS <=
         turnBudgetMs;
     /** Неожиданные отказы инструментов: имя тулзы = часть сигнатуры. */
     const unexpectedTools = new Set<string>();
@@ -1778,18 +1929,19 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
       // Добор обрыва — ещё один вызов модели: после дедлайна отдаём как есть.
       // Такой ход помечается дедлайном: обрыв по бюджету — не штатное «final»,
       // иначе он в крошке выглядит нормальным, а `deadlineTurns` не растёт.
-      if (!modelCallFitsBudget()) {
+      if (!textCallFitsBudget()) {
         deadlineHit = true;
         deadlineCause = 'budget';
         return partialReply;
       }
       try {
-        const prepared = sanitizeThread([
-          ...working,
-          { role: 'assistant', content: partialReply },
-        ]);
+        const prepared = sanitizeThread(
+          [...working, { role: 'assistant', content: partialReply }],
+          { trim: false },
+        );
         const indicatorOpen = await notifyProgress({ stage: 'model', step: iteration });
         await traceTurn({ stage: 'model-start', modelStarted: true });
+        const contStartedAt = clock();
         const contRaw = await chatFn({
           userId,
           ...(effectiveProvider ? { provider: effectiveProvider } : {}),
@@ -1802,6 +1954,7 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
           ],
           purpose: 'agent',
         });
+        slowestTextCallMs = Math.max(slowestTextCallMs, clock() - contStartedAt);
         await traceTurn({ stage: 'model-end', model: answeredModel(contRaw) });
         await extendIfVisible(iteration, indicatorOpen);
         const contNative = normalizeChatReply(contRaw);
@@ -1833,7 +1986,7 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
         reply = deadlineReply(steps, allKnownTools, profile.locale);
         break;
       }
-      const prepared = sanitizeThread(working);
+      const prepared = sanitizeThread(working, { trim: false });
       const baseSystemPrompt = buildSystemPrompt({
         locale: profile.locale,
         profile: {
@@ -1867,6 +2020,7 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
       const indicatorOpen = await notifyProgress({ stage: 'model', step: iteration });
       await traceTurn({ stage: 'model-start', modelStarted: true });
       let raw: AgentChatResult;
+      let callDurationMs = 0;
       try {
         const callStartedAt = clock();
         modelCallsStarted += 1;
@@ -1880,7 +2034,7 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
           tools: [...toolSpecs],
           purpose: 'agent',
         });
-        slowestModelCallMs = Math.max(slowestModelCallMs, clock() - callStartedAt);
+        callDurationMs = clock() - callStartedAt;
         await traceTurn({ stage: 'model-end', model: answeredModel(raw) });
         // Стадию отдаём наружу и после возврата модели: длинный вызов (14–17 с)
         // идёт без промежуточных стадий, и без этой метки ход, у которого вызов
@@ -1929,6 +2083,7 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
       const answer = native.content.trim();
       const nativeCalls = native.toolCalls.filter((call) => typeof call.name === 'string' && call.name.trim());
       if (!answer && nativeCalls.length === 0) {
+        slowestTextCallMs = Math.max(slowestTextCallMs, callDurationMs);
         stopReason = 'empty_reply';
         reply = EMPTY_REPLY_TEXT;
         break;
@@ -1936,6 +2091,7 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
 
       // Нативный function calling: модель попросила инструменты — выполняем их.
       if (nativeCalls.length > 0) {
+        slowestToolCallMs = Math.max(slowestToolCallMs, callDurationMs);
         const remainingToolCalls = Math.max(0, MAX_TOOL_CALLS_PER_RUN - totalToolCalls);
         const calls: ThreadToolCall[] = nativeCalls
           .slice(0, remainingToolCalls)
@@ -2173,6 +2329,7 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
 
       const parsed = parseAgentReply(answer);
       if (parsed.kind === 'final') {
+        slowestTextCallMs = Math.max(slowestTextCallMs, callDurationMs);
         const baseReply = parsed.final || cleanFinal(answer);
         const completed = await completeIfTruncated(baseReply, native.finishReason, systemPrompt);
         working.push({
@@ -2192,6 +2349,7 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
         break;
       }
 
+      slowestToolCallMs = Math.max(slowestToolCallMs, callDurationMs);
       const rawName = parsed.action?.name ?? '';
       const name = normalizeToolName(rawName);
       const args = parsed.action?.args ?? {};
@@ -2320,12 +2478,17 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
       iteration += 1;
     }
 
-    // Синтез — единственный путь к настоящему ответу после лимита шагов, поэтому
-    // его гейтит резерв на отправку, а не полная проверка бюджета: «слишком
-    // длинное действие» не лучше опоздавшего ответа.
-    if (stopReason === 'step_limit' && steps.length > 0 && !deadlineHit && !pastDeadline()) {
+    // Синтез — единственный путь к настоящему ответу после лимита шагов. При
+    // `deadlineHit` (budget) тоже разрешаем один финальный текстовый вызов без
+    // tools, если запас >= `MODEL_CALL_FLOOR_MS + REPLY_RESERVE_MS` (и в пределах
+    // латентности текстовых шагов): thinking+tools latency туда не переносится.
+    const canSynthesize =
+      stopReason === 'step_limit' &&
+      steps.length > 0 &&
+      (deadlineHit ? deadlineCause === 'budget' && textCallFitsBudget() : !pastDeadline());
+    if (canSynthesize) {
       try {
-        const prepared = sanitizeThread(working);
+        const prepared = sanitizeThread(working, { trim: false });
         const synthesisSystemPrompt = `${buildSystemPrompt({
           locale: profile.locale,
           profile: {
@@ -2352,6 +2515,7 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
 
         const synthIndicatorOpen = await notifyProgress({ stage: 'model', step: iteration });
         await traceTurn({ stage: 'model-start', modelStarted: true });
+        const synthStartedAt = clock();
         const synthRaw = await chatFn({
           userId,
           ...(effectiveProvider ? { provider: effectiveProvider } : {}),
@@ -2361,6 +2525,7 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
           messages: toSynthesisMessages(prepared),
           purpose: 'agent',
         });
+        slowestTextCallMs = Math.max(slowestTextCallMs, clock() - synthStartedAt);
         await traceTurn({ stage: 'model-end', model: answeredModel(synthRaw) });
         await extendIfVisible(iteration, synthIndicatorOpen);
         const synthNative = normalizeChatReply(synthRaw);
@@ -2373,6 +2538,8 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
           if (synthParsed.kind === 'final') {
             const baseReply = (synthParsed.final || cleanFinal(synthAnswer)).trim();
             if (baseReply) {
+              deadlineHit = false;
+              deadlineCause = null;
               reply = await completeIfTruncated(
                 baseReply,
                 synthNative.finishReason,
@@ -2391,7 +2558,7 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
           }
         }
       } catch {
-        // Если синтез не ответил — безопасно откатываемся к stepLimitReply(steps).
+        // Если синтез не ответил — безопасно откатываемся к stepLimitReply(steps) или deadlineReply.
       }
     }
 
@@ -2408,7 +2575,7 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
         typeof step.data === 'object' &&
         (step.data as { threadReset?: unknown }).threadReset === true,
     );
-    const thread = threadReset ? [] : sanitizeThread(working);
+    const thread = threadReset ? [] : sanitizeThread(working, { compactOldToolResults: true });
     if (store) {
       try {
         if (threadReset) {
@@ -2484,6 +2651,16 @@ export async function runAgent(options: RunAgentOptions): Promise<AgentRunResult
         ...(deadlineHit ? { deadline: true } : {}),
       });
     }
+
+    await recordAgentJournal({
+      userId,
+      skipJournal,
+      userText: text,
+      reply,
+      stopReason,
+      threadId: effectiveThreadId,
+      stepsCount: steps.length,
+    });
 
     return { reply, mode: resolvedMode, steps, stopReason, thread, appliedSkillIds };
   });

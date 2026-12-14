@@ -275,11 +275,17 @@ describe('conditional confirmWhen gate & engine overrides via runAgent', () => {
     const nowMs = NOW.getTime();
     const { store } = memoryThreadStore();
 
-    // 1. Рутинное изменение (timezone) выполняется сразу
+    // 1. Рутинное изменение (timezone) в General: догружает config и выполняет update_settings
     let calls1 = 0;
     const routineChat: AgentChatFn = async () => {
       calls1 += 1;
       if (calls1 === 1) {
+        return {
+          content: '',
+          toolCalls: [{ id: 't0', name: 'load_tool_domain', args: { domain: 'config' } }],
+        };
+      }
+      if (calls1 === 2) {
         return {
           content: '',
           toolCalls: [{ id: 't1', name: 'update_settings', args: { timezone: 'Europe/Belgrade' } }],
@@ -299,7 +305,7 @@ describe('conditional confirmWhen gate & engine overrides via runAgent', () => {
     expect(r1.stopReason).toBe('final');
     expect((await getUser(USER))?.timezone).toBe('Europe/Belgrade');
 
-    // 2. Критичное изменение (preferred_model) упирается в confirm
+    // 2. Критичное изменение (preferred_model) в том же треде видит уже загруженный config напрямую
     const modelChat: AgentChatFn = async () => ({
       content: '',
       toolCalls: [{ id: 't2', name: 'update_settings', args: { preferred_model: 'gemini-3.8-flash' } }],
@@ -373,6 +379,7 @@ describe('conditional confirmWhen gate & engine overrides via runAgent', () => {
       userId: USER,
       text: 'активируй скилл morning-check',
       mode: 'action',
+      tools: configTools,
       store,
       chatFn: async () => ({
         content: '',
@@ -388,6 +395,7 @@ describe('conditional confirmWhen gate & engine overrides via runAgent', () => {
       userId: USER,
       text: 'да',
       mode: 'action',
+      tools: configTools,
       store,
       chatFn: async () => ({ content: 'Скилл включён.', toolCalls: [] }),
       now: NOW,
@@ -403,6 +411,7 @@ describe('conditional confirmWhen gate & engine overrides via runAgent', () => {
       userId: USER,
       text: 'сбрось контекст беседы',
       mode: 'action',
+      tools: configTools,
       store,
       chatFn: async (req) => {
         if (

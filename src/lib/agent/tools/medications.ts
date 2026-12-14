@@ -202,7 +202,7 @@ async function addMedication(args: ToolArgs, ctx: ToolContext): Promise<ToolOutc
         content += ` (порог пополнения: ${medication.refillThreshold} шт.)`;
       }
     }
-    content += '.';
+    content += ` [#${medication.id}].`;
 
     return {
       ok: true,

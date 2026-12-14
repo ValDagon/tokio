@@ -304,7 +304,8 @@
     "deadline_trash_hint": "Obrisano ostaje u korpi 30 dana i može se vratiti.",
     "deadline_irreversible_hint": "Nepovratne radnje se ne mogu poništiti — proveri rezultat.",
     "deadline_gathered_header": "Šta sam uspeo da prikupim:",
-    "deadline_tail": "Ostalo — u sledećoj poruci."
+    "deadline_tail": "Sve navedeno iznad je već sačuvano. Ako ti treba rezime — napiši u sledećoj poruci.",
+    "deadline_read_tail": "Ako ti treba analiza ili nastavak — napiši u sledećoj poruci."
   },
   "diary": {
     "emptyToday": "📔 Današnji dnevnik je još prazan. Napiši ili izdiktiraj „Diary, ...“ i pažljivo ću sačuvati zapis.",

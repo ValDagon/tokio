@@ -26,6 +26,7 @@ import { createTableStatements } from '../../src/db/ddl';
 import { TABLES } from '../../src/db/tables';
 import { resetConfigCache, setConfigOverrides } from '../../src/lib/config';
 import { listLiabilities, listTransactions } from '../../src/lib/dal/finances';
+import { getHistory } from '../../src/lib/dal/inbox';
 import { listNotes } from '../../src/lib/dal/notes';
 import { ensureUser } from '../../src/lib/dal/users';
 import { INVOICE_DUPLICATE_TEXT } from '../../src/handlers/ingest';
@@ -181,5 +182,12 @@ describe('счёт на оплату становится обязательст
 
     expect(await listLiabilities(USER)).toHaveLength(1);
     expect(sentTexts().join('\n')).toContain(INVOICE_DUPLICATE_TEXT);
+
+    const history = await getHistory(USER, 10);
+    expect(history).toHaveLength(4);
+    expect(history[0]?.role).toBe('assistant');
+    expect(history[0]?.content).toBe(INVOICE_DUPLICATE_TEXT);
+    expect(history[2]?.role).toBe('assistant');
+    expect(history[2]?.content).toContain('Счёт добавлен в обязательства');
   });
 });

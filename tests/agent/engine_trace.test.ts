@@ -53,8 +53,8 @@ describe('крошка хода', () => {
         model: 'gemini-4-hydrogen',
       };
     };
-    // Модель вернулась на 12-й секунде: инструмент ещё успевает, а следующий
-    // вызов (12 + floor 12 + резерв 4 > 26) — уже нет.
+    // Модель вернулась на 18-й секунде: инструмент ещё успевает, а следующий
+    // вызов (18 + floor 5 + резерв 4 = 27 > 26) — включая текстовый синтез — уже нет.
     const started = NOW.getTime();
 
     const result = await runAgent({
@@ -64,7 +64,7 @@ describe('крошка хода', () => {
       profile: PROFILE,
       chatFn,
       now: NOW,
-      clock: () => started + (calls === 0 ? 0 : 12_000),
+      clock: () => started + (calls === 0 ? 0 : 18_000),
       store: null,
     });
 

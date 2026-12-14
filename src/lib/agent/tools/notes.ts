@@ -320,7 +320,7 @@ async function addNote(args: ToolArgs, ctx: ToolContext): Promise<ToolOutcome> {
         : '';
     return {
       ok: true,
-      content: `Записал в заметки: «${preview}» (сохранено в «${columnTitle(column)}»${tail})`,
+      content: `Записал в заметки: «${preview}» (сохранено в «${columnTitle(column)}»${tail}) [#${note.id}]`,
       data: {
         note_id: note.id,
         column: note.column,
